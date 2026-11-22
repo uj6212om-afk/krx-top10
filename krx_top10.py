@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""KRX TOP10 자동 추천: 수집 -> 조건 검사 -> A+B+C(85점) 순위 -> 솔라피 문자.
+"""KRX TOP10 자동 추천: 수집 -> 조건 검사 -> V1+B(70점) 순위 -> 솔라피 문자.
 
 기존 ChatGPT 작업(krx_top10_daily.py, update_flows.py, send_top10_sms.py, retry_top10.py)을
 한 파일로 합친 것. 조건과 점수 계산식은 기존 그대로다.
@@ -215,9 +215,26 @@ def analyze(code, records, latest):
     c = ((12 if post >= 3 else 8 if post >= 0 else 3 if post >= -3 else 0)
          + (10 if ratio >= 5 else 6)
          + (8 if amount and amount >= 10_000_000_000 else 5 if amount and amount >= 1_000_000_000 else 0))
+    since = len(rr) - i - 1
+    fluc = pct(price, closes[-2]) or 0.0                                   # 당일 등락률
+    cap_prev = num(rr[-2][1].get("MKTCAP")) or num(rr[-1][1].get("MKTCAP")) or 0
+    cap = cap_prev * price / closes[-2] if closes[-2] else cap_prev        # 장중에도 맞게 환산
+    v1 = score_v1(since, post, ratio, amount or 0, cap, fluc)
     return dict(code=code, name=str(rr[-1][1].get("ISU_NM", "")), market=rr[-1][1].get("_market", ""),
-                month=month, ratio=round(ratio, 2), spike=dates[i], post=post, postdays=len(rr) - i - 1,
-                close=price, amount=amount, A=a, C=c, partial=a + c)
+                month=month, ratio=round(ratio, 2), spike=dates[i], post=post, postdays=since,
+                close=price, amount=amount, cap=cap, fluc=fluc, A=a, C=c, V1=v1, partial=v1)
+
+
+def score_v1(since, post, ratio, amount, cap, fluc) -> int:
+    """V1(40점): 2024~2026 2년 과거 시험에서 두 기간 모두 방향이 같았던 특징만 사용.
+    (기존 A·C 점수는 과거 시험에서 시장보다 못해 순위에서 뺐고, 결과 파일에만 참고로 남긴다)"""
+    s = 10 if since <= 2 else 5 if since <= 9 else 0                       # 거래량 급증이 최근일수록
+    s += 8 if 0 <= post < 3 else 4 if -3 <= post < 0 else 2 if 3 <= post < 10 else 0  # 급증 후 과열 X
+    s += 6 if ratio < 5 else 2                                             # 지나친 급증은 덜 줌
+    s += 4 if amount < 10_000_000_000 else 0                               # 급증일 거래대금 100억 미만
+    s += 6 if cap >= 1e12 else 2 if cap >= 2e11 else 0                     # 시가총액
+    s += 6 if fluc >= 3 else 0                                             # 당일 강세
+    return s
 
 
 def is_common_stock(name: str, code: str) -> bool:
@@ -249,7 +266,7 @@ def rank(prices, latest, flow_expected=None):
         x["flow"] = flows[x["code"]]
         x["B"] = flow_score(x["flow"])
         x["score"] = x["partial"] + x["B"]
-    rows.sort(key=lambda x: (-x["score"], -x["ratio"], -(x["amount"] or 0), x["code"]))
+    rows.sort(key=lambda x: (-x["score"], -x["cap"], x["code"]))
     status += f" / 조건충족 {len(cands)}종목 중 수급확인 {len(rows)}종목"
     return rows, missing, status, True
 
@@ -258,7 +275,7 @@ def rank(prices, latest, flow_expected=None):
 def save_report(rows, latest, status):
     OUT.mkdir(parents=True, exist_ok=True)
     path = OUT / f"KRX_TOP10_{latest:%Y%m%d}.csv"
-    cols = ["순위", "종목코드", "종목명", "시장", "점수(85)", "A(25)", "B(30)", "C(30)", "월간수익률%",
+    cols = ["순위", "종목코드", "종목명", "시장", "점수(70)", "V1(40)", "B(30)", "구A(25)", "구C(30)", "월간수익률%",
             "거래량배율", "급증일", "급증후수익률%", "급증일거래대금(억)", "외국인5일(주)", "기관5일(주)"]
     with path.open("w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
@@ -266,7 +283,7 @@ def save_report(rows, latest, status):
         w.writerow(cols)
         for j, x in enumerate(rows, 1):
             fl = x.get("flow", {})
-            w.writerow([j, x["code"], x["name"], x["market"], x.get("score"), x["A"], x.get("B"), x["C"],
+            w.writerow([j, x["code"], x["name"], x["market"], x.get("score"), x["V1"], x.get("B"), x["A"], x["C"],
                         x["month"], x["ratio"], x["spike"].isoformat(), x["post"],
                         round((x["amount"] or 0) / 1e8), fl.get("f_5d_sh"), fl.get("i_5d_sh")])
     return path
@@ -287,7 +304,7 @@ def industry_lookup():
 def build_message(rows, latest, intraday=False):
     ind = industry_lookup()
     when = f"{latest:%m/%d} {dt.datetime.now(KST):%H:%M} 장중" if intraday else f"{latest:%m/%d} 장마감"
-    lines = [f"[KRX TOP{min(TOP_N, len(rows))}] {when} 기준", "A+B+C 85점 만점", ""]
+    lines = [f"[KRX TOP{min(TOP_N, len(rows))}] {when} 기준", "V1+수급 70점 만점", ""]
     for j, x in enumerate(rows[:TOP_N], 1):
         sector = ind(x["code"])
         lines.append(f"{j}. {x['name']} {x['score']}점 ({x['market']})")
@@ -354,7 +371,7 @@ def run_once(end, offline, require_date):
         return None, f"KRX 가격이 아직 {require_date} 자료가 아님 (최신 {latest})"
     rows, missing, status, has_b = rank(prices, latest)
     if not has_b:
-        return None, f"수급 미일치로 85점 순위 불가: {status}"
+        return None, f"수급 미일치로 순위 불가: {status}"
     return (rows, latest, status), None
 
 
@@ -482,7 +499,7 @@ def run_intraday(today: dt.date, kis=None, preview=False):
     # 미리보기(발송 안 함)에서는 휴장일 시험을 위해 당일 수급도 허용
     rows, missing, status, has_b = rank(prices, today, flow_expected={prev, today} if preview else prev)
     if not has_b:
-        return None, f"수급 미일치로 85점 순위 불가: {status}"
+        return None, f"수급 미일치로 순위 불가: {status}"
     # 순위 후보만 종목 상태를 확인해 관리·경고·정지 종목을 뺀다 (상위 10개가 찰 때까지)
     drop_loss = os.getenv("EXCLUDE_LOSS", "0") == "1"
     kept, dropped = [], []

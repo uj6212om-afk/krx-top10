@@ -411,8 +411,8 @@ def run_intraday(today: dt.date):
     quotes = kis_quotes(codes)
     if len(quotes) < len(codes) * 0.9:
         return None, f"현재가 조회 실패가 많음 ({len(quotes)}/{len(codes)})"
-    # 관리종목(51)·투자위험(52)·투자경고(53)·거래정지(58), 시장경고, 적자(EPS<=0) 제외
-    drop_loss = os.getenv("EXCLUDE_LOSS", "1") != "0"
+    # 관리종목(51)·투자위험(52)·투자경고(53)·거래정지(58), 시장경고 제외 (EXCLUDE_LOSS=1 이면 적자도)
+    drop_loss = os.getenv("EXCLUDE_LOSS", "0") == "1"
     dropped = 0
     for code, q in quotes.items():
         if (q["status"] in ("51", "52", "53", "58") or q["warn"] not in ("", "00")

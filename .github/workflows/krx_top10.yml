@@ -2,7 +2,7 @@ name: KRX TOP10 문자
 
 on:
   schedule:
-    - cron: "30 5 * * 1-5"   # 평일 14:30 KST 시작 → 15:03까지 대기 후 계산, 15:10 전후 발송
+    - cron: "30 5 * * 1-5"   # 평일 14:30 KST 시작 → 14:55부터 현재가 조회, 15:10 전후 발송
   workflow_dispatch:
     inputs:
       mode:
@@ -27,6 +27,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
+      - run: echo "PYTHONUNBUFFERED=1" >> $GITHUB_ENV
       # KRX 가격 캐시와 발송 기록을 실행 사이에 보존 (중복 발송 방지)
       - uses: actions/cache@v4
         with:
@@ -46,7 +47,7 @@ jobs:
           SOLAPI_TO: ${{ secrets.SOLAPI_TO }}
         run: |
           if [ "${{ github.event_name }}" = "schedule" ]; then
-            python krx_top10.py --intraday --send --start-at 15:03
+            python krx_top10.py --intraday --send --start-at 14:55
           else
             ARGS=""
             [ "${{ inputs.mode }}" = "intraday" ] && ARGS="--intraday"

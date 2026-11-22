@@ -358,42 +358,123 @@ def run_once(end, offline, require_date):
 KIS_URL = "https://openapi.koreainvestment.com:9443"
 
 
-def kis_quotes(codes, calls_per_sec=15.0):
-    """종목별 현재가·누적거래량·누적거래대금. {code: (price, volume, value)}"""
-    key, secret = os.environ["KIS_APP_KEY"], os.environ["KIS_APP_SECRET"]
+def kis_quotes(codes, calls_per_sec=None, budget_sec=None, extra_rank=None, allowed=None):
+    """종목별 현재가·누적거래량·거래대금·종목상태. {code: dict}
+
+    먼저 삼성전자로 한 번 시험해서 키·권한 문제면 바로 이유를 보여주고 멈춘다.
+    초당 호출 초과(EGW00201)만 재시도하고, 연속 실패가 많거나 시간 예산을 넘기면 중단한다.
+    """
+    calls_per_sec = calls_per_sec or float(os.getenv("KIS_RPS", "15"))
+    budget_sec = budget_sec or float(os.getenv("KIS_BUDGET_SEC", "720"))
+    key, secret = os.environ["KIS_APP_KEY"].strip(), os.environ["KIS_APP_SECRET"].strip()
     s = requests.Session()
     r = s.post(f"{KIS_URL}/oauth2/tokenP", timeout=15,
                json={"grant_type": "client_credentials", "appkey": key, "appsecret": secret})
-    r.raise_for_status()
+    if not r.ok or "access_token" not in r.text:
+        raise RuntimeError(f"한국투자 토큰 발급 실패 {r.status_code}: {r.text[:300]}")
     headers = {"authorization": f"Bearer {r.json()['access_token']}", "appkey": key,
                "appsecret": secret, "tr_id": "FHKST01010100", "custtype": "P"}
-    out, gap, last = {}, 1.0 / calls_per_sec, 0.0
-    for n, code in enumerate(codes, 1):
-        for attempt in range(4):
-            wait = gap - (time.monotonic() - last)
+    state = {"gap": 1.0 / calls_per_sec, "base": 1.0 / calls_per_sec, "last": 0.0, "throttled": 0}
+
+    def call(code):
+        for attempt in range(3):
+            wait = state["gap"] - (time.monotonic() - state["last"])
             if wait > 0:
                 time.sleep(wait)
-            last = time.monotonic()
+            state["last"] = time.monotonic()
             try:
                 r = s.get(f"{KIS_URL}/uapi/domestic-stock/v1/quotations/inquire-price", headers=headers,
                           params={"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": code}, timeout=10)
-            except requests.RequestException:
-                time.sleep(1)
+            except requests.RequestException as e:
+                last_err = str(e)
+                time.sleep(0.5)
                 continue
-            if r.status_code >= 500 or "EGW00201" in r.text:  # 초당 호출 초과
-                time.sleep(1 + attempt)
+            if "EGW00201" in r.text:  # 초당 호출 초과 → 속도를 낮춘다
+                state["throttled"] += 1
+                state["ok"] = 0
+                state["gap"] = min(state["gap"] * 1.3, 1.0)
+                time.sleep(0.2)
                 continue
-            o = (r.json() if r.ok else {}).get("output") or {}
-            price = num(o.get("stck_prpr"))
-            if price and price > 0:
-                out[code] = dict(price=price, vol=num(o.get("acml_vol")) or 0,
-                                 val=num(o.get("acml_tr_pbmn")) or 0, eps=num(o.get("eps")),
-                                 status=str(o.get("iscd_stat_cls_code") or ""),
-                                 warn=str(o.get("mrkt_warn_cls_code") or "00"))
+            state["ok"] = state.get("ok", 0) + 1
+            if state["ok"] >= 40 and state["gap"] > state["base"]:  # 한동안 괜찮으면 다시 조금 빠르게
+                state["gap"] = max(state["base"], state["gap"] / 1.15)
+                state["ok"] = 0
+            try:
+                data = r.json()
+            except ValueError:
+                return None, f"HTTP {r.status_code}: {r.text[:200]}"
+            if data.get("rt_cd") != "0":
+                return None, f"{data.get('msg_cd')}: {data.get('msg1')}"
+            return data.get("output") or {}, None
+        return None, "재시도 초과"
+
+    if extra_rank is not None:
+        bands = [("", "2000"), ("2000", "5000"), ("5000", "10000"), ("10000", "30000"),
+                 ("30000", "100000"), ("100000", "")]  # 가격대별로 나눠 30개 제한을 넓힌다
+        for iscd, (lo, hi) in [(m, b) for m in ("0001", "1001") for b in bands]:  # 코스피, 코스닥
+            try:
+                rr = s.get(f"{KIS_URL}/uapi/domestic-stock/v1/quotations/volume-rank",
+                           headers={**headers, "tr_id": "FHPST01710000"}, timeout=10, params={
+                               "FID_COND_MRKT_DIV_CODE": "J", "FID_COND_SCR_DIV_CODE": "20171",
+                               "FID_INPUT_ISCD": iscd, "FID_DIV_CLS_CODE": "1", "FID_BLNG_CLS_CODE": "1",
+                               "FID_TRGT_CLS_CODE": "111111111", "FID_TRGT_EXLS_CLS_CODE": "0000000000",
+                               "FID_INPUT_PRICE_1": lo, "FID_INPUT_PRICE_2": hi, "FID_VOL_CNT": "",
+                               "FID_INPUT_DATE_1": ""})
+                got = [x.get("mksc_shrn_iscd") for x in (rr.json().get("output") or [])]
+                extra_rank.extend(c for c in got if c)
+                time.sleep(0.3)
+            except Exception as e:
+                log("거래증가율 순위 조회 실패(무시):", e)
+        extra_rank[:] = list(dict.fromkeys(extra_rank))
+        log(f"오늘 거래증가율 상위 {len(extra_rank)}종목 추가 확인")
+
+    t0 = time.monotonic()
+    o, err = call("005930")
+    log(f"한국투자 시험 호출 {time.monotonic() - t0:.2f}초", err or "성공")
+    if err:
+        raise RuntimeError(f"한국투자 현재가 조회 실패: {err}")
+
+    if extra_rank:
+        ok = allowed if allowed is not None else set(codes)
+        codes = list(dict.fromkeys([c for c in extra_rank if c in ok] + list(codes)))
+    out, fails, consecutive, last_err = {}, 0, 0, ""
+    t0 = time.monotonic()
+    for n, code in enumerate(codes, 1):
+        o, err = call(code)
+        price = num((o or {}).get("stck_prpr"))
+        if price and price > 0:
+            consecutive = 0
+            out[code] = dict(price=price, vol=num(o.get("acml_vol")) or 0,
+                             val=num(o.get("acml_tr_pbmn")) or 0, eps=num(o.get("eps")),
+                             status=str(o.get("iscd_stat_cls_code") or ""),
+                             warn=str(o.get("mrkt_warn_cls_code") or "00"))
+        else:
+            fails += 1
+            consecutive += 1
+            last_err = err or "가격 없음"
+            if consecutive >= 30:
+                raise RuntimeError(f"한국투자 연속 실패 30건, 마지막 오류 {last_err}")
+        if n % 250 == 0:
+            rate = n / (time.monotonic() - t0)
+            log(f"  현재가 {n}/{len(codes)} (초당 {rate:.1f}건, 실패 {fails}, 속도제한 {state['throttled']})")
+        if time.monotonic() - t0 > budget_sec:
+            log(f"  시간 예산 {budget_sec:.0f}초 초과로 {n}/{len(codes)}에서 중단")
             break
-        if n % 500 == 0:
-            log(f"  현재가 {n}/{len(codes)}")
+    log(f"현재가 조회 완료 {len(out)}/{len(codes)}, {time.monotonic() - t0:.0f}초, 실패 {fails}"
+        + (f" (마지막 오류 {last_err})" if fails else ""))
     return out
+
+
+def had_recent_spike(records, days=19) -> bool:
+    rr = sorted((d, r) for d, r in records.items() if num(r.get("TDD_CLSPRC")))
+    if len(rr) < 120:
+        return False
+    vols = [num(r.get("ACC_TRDVOL")) or 0 for _, r in rr]
+    for i in range(max(20, len(vols) - days), len(vols)):
+        base = sum(vols[i - 20:i]) / 20
+        if base > 0 and vols[i] / base >= 3:
+            return True
+    return False
 
 
 def run_intraday(today: dt.date):
@@ -406,9 +487,13 @@ def run_intraday(today: dt.date):
     prices, latest = load_prices(prev, offline=False)
     if latest != prev:
         return None, f"KRX 가격이 {prev} 까지 없음 (최신 {latest})"
-    codes = [c for c, r in prices.items() if prev in r]
-    log(f"직전 거래일 {prev}, 현재가 조회 {len(codes)}종목")
-    quotes = kis_quotes(codes)
+    all_codes = [c for c, r in prices.items() if prev in r and not is_excluded_section(r[prev])]
+    # 조회 수를 줄이려고 최근 19거래일 안에 거래량 3배 급증이 있었던 종목만 먼저 고른다.
+    # 오늘 처음 급증한 종목은 한국투자 '거래증가율 순위'로 보충한다.
+    codes = [c for c in all_codes if had_recent_spike(prices[c])]
+    extra = []
+    log(f"직전 거래일 {prev}, 전체 {len(all_codes)}종목 중 최근 급증 {len(codes)}종목 현재가 조회")
+    quotes = kis_quotes(codes, extra_rank=extra, allowed=set(all_codes))
     if len(quotes) < len(codes) * 0.9:
         return None, f"현재가 조회 실패가 많음 ({len(quotes)}/{len(codes)})"
     # 관리종목(51)·투자위험(52)·투자경고(53)·거래정지(58), 시장경고 제외 (EXCLUDE_LOSS=1 이면 적자도)

@@ -225,9 +225,17 @@ def is_common_stock(name: str, code: str) -> bool:
     return not any(b in name for b in bad)
 
 
+BAD_SECTIONS = ("관리종목", "투자주의환기", "SPAC")  # 코스닥 소속부 표기
+
+
+def is_excluded_section(rec) -> bool:
+    return any(b in str(rec.get("SECT_TP_NM", "")) for b in BAD_SECTIONS)
+
+
 def rank(prices, latest, flow_expected=None):
     cands = [x for code, r in prices.items()
-             if (x := analyze(code, r, latest)) and is_common_stock(x["name"], code)]
+             if not is_excluded_section(r.get(latest, {}))
+             and (x := analyze(code, r, latest)) and is_common_stock(x["name"], code)]
     flows, status = load_flows(latest, flow_expected)
     if not flows:
         return cands, [], status, False
@@ -378,7 +386,10 @@ def kis_quotes(codes, calls_per_sec=15.0):
             o = (r.json() if r.ok else {}).get("output") or {}
             price = num(o.get("stck_prpr"))
             if price and price > 0:
-                out[code] = (price, num(o.get("acml_vol")) or 0, num(o.get("acml_tr_pbmn")) or 0)
+                out[code] = dict(price=price, vol=num(o.get("acml_vol")) or 0,
+                                 val=num(o.get("acml_tr_pbmn")) or 0, eps=num(o.get("eps")),
+                                 status=str(o.get("iscd_stat_cls_code") or ""),
+                                 warn=str(o.get("mrkt_warn_cls_code") or "00"))
             break
         if n % 500 == 0:
             log(f"  현재가 {n}/{len(codes)}")
@@ -400,9 +411,17 @@ def run_intraday(today: dt.date):
     quotes = kis_quotes(codes)
     if len(quotes) < len(codes) * 0.9:
         return None, f"현재가 조회 실패가 많음 ({len(quotes)}/{len(codes)})"
-    for code, (price, vol, val) in quotes.items():
+    # 관리종목(51)·투자위험(52)·투자경고(53)·거래정지(58), 시장경고, 적자(EPS<=0) 제외
+    drop_loss = os.getenv("EXCLUDE_LOSS", "1") != "0"
+    dropped = 0
+    for code, q in quotes.items():
+        if (q["status"] in ("51", "52", "53", "58") or q["warn"] not in ("", "00")
+                or (drop_loss and (q["eps"] is None or q["eps"] <= 0))):
+            dropped += 1
+            continue
         y = prices[code][prev]
-        prices[code][today] = {**y, "TDD_CLSPRC": price, "ACC_TRDVOL": vol, "ACC_TRDVAL": val}
+        prices[code][today] = {**y, "TDD_CLSPRC": q["price"], "ACC_TRDVOL": q["vol"], "ACC_TRDVAL": q["val"]}
+    log(f"관리·경고·적자 등으로 {dropped}종목 제외")
     rows, missing, status, has_b = rank(prices, today, flow_expected=prev)
     if not has_b:
         return None, f"수급 미일치로 85점 순위 불가: {status}"

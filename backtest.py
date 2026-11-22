@@ -59,7 +59,7 @@ def build_rows(data):
         for t in range(120, len(rs) - 5):
             if any(b in rs[t]["sect"] for b in k.BAD_SECTIONS):
                 continue
-            c_ = cl[:t + 1]
+            c_ = cl[t - 120:t + 1]
             m20, m60, m120 = avg(c_[-20:]), avg(c_[-60:]), avg(c_[-120:])
             m60p = avg(c_[-65:-5])
             month = (c_[-1] / c_[-21] - 1) * 100

@@ -39,12 +39,14 @@ python krx_top10.py --send     # 실제 발송
 | `SOLAPI_API_SECRET` | 솔라피 API Secret |
 | `SOLAPI_FROM` | 솔라피에 등록한 발신번호 (예: 01012345678) |
 | `SOLAPI_TO` | 받을 번호, 여러 개면 쉼표로 구분 |
+| `KIS_APP_KEY` | 한국투자증권 Open API 앱키 (장중 모드) |
+| `KIS_APP_SECRET` | 한국투자증권 Open API 앱시크릿 (장중 모드) |
 
 ### 방법 1. GitHub Actions (서버 없이 무료)
 1. GitHub에 비공개 저장소를 만들고 이 폴더 내용을 올립니다(`.github/workflows/krx_top10.yml` 포함).
 2. 저장소 Settings → Secrets and variables → Actions → New repository secret 에서 위 5개를 등록합니다.
 3. Actions 탭 → "KRX TOP10 문자" → Run workflow 로 미리보기를 먼저 돌려 봅니다(send 체크 해제).
-4. 이후 평일 18:30(한국시간)에 자동 실행되고, 데이터가 늦으면 20:30까지 재시도합니다.
+4. 이후 평일 14:30(한국시간)에 시작해 15:03에 계산하고, 15:10 전후로 문자를 보냅니다. 15:20이 넘으면 보내지 않습니다.
 
 ### 방법 2. 기존 서버(/opt/krx-top10) cron
 `.env`에 위 값을 넣고 아래 한 줄로 기존 cron 항목을 바꿉니다(서버 시간이 UTC 기준).
@@ -52,6 +54,11 @@ python krx_top10.py --send     # 실제 발송
 ```
 30 9 * * 1-5 cd /opt/krx-top10 && /usr/bin/flock -n /tmp/krx_top10.lock /bin/bash -c 'set -a; . ./.env; set +a; ./venv/bin/python3 krx_top10.py --send --wait 120' >> top10.log 2>&1
 ```
+
+## 장중 모드 (기본)
+- 어제까지의 KRX 일봉에 오늘 15:03 무렵 한국투자 API 현재가·누적 거래량을 붙여 계산합니다.
+- 거래량은 장중 값이라 하루 전체보다 적고, 수급(B)은 직전 거래일 마감 기준입니다.
+- 장마감 기준으로 보려면 `python krx_top10.py` (모드 close) 로 실행합니다.
 
 ## 주의
 - 수급 CSV는 KRX 공식이 아닌 제3자(kexportstars.com, CC BY 4.0) 자료입니다. 그쪽이 갱신을 멈추면 문자가 나가지 않습니다(오래된 자료로 대신 보내지 않음).

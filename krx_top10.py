@@ -143,8 +143,9 @@ def update_flows() -> dt.date:
     return dt.date.fromisoformat(m.group(1))
 
 
-def load_flows(latest: dt.date):
-    """기준일이 가격 기준일과 같을 때만 사용 (기존 안전장치 유지)."""
+def load_flows(latest: dt.date, expected: dt.date | None = None):
+    """기준일이 가격 기준일(장중 모드는 직전 거래일)과 같을 때만 사용."""
+    expected = expected or latest
     if not FLOW_FILE.is_file():
         return {}, "수급 CSV 없음"
     with FLOW_FILE.open("r", encoding="utf-8-sig", newline="") as f:
@@ -153,8 +154,8 @@ def load_flows(latest: dt.date):
         if not m:
             return {}, "수급 CSV 기준일 표기 없음"
         flow_date = dt.date.fromisoformat(m.group(1))
-        if flow_date != latest:
-            return {}, f"수급 기준일 {flow_date} / 가격 기준일 {latest} 불일치"
+        if flow_date != expected:
+            return {}, f"수급 기준일 {flow_date} / 필요 기준일 {expected} 불일치"
         result = {}
         for r in csv.DictReader(f):
             code = (r.get("ticker") or "").strip().zfill(6)
@@ -224,10 +225,10 @@ def is_common_stock(name: str, code: str) -> bool:
     return not any(b in name for b in bad)
 
 
-def rank(prices, latest):
+def rank(prices, latest, flow_expected=None):
     cands = [x for code, r in prices.items()
              if (x := analyze(code, r, latest)) and is_common_stock(x["name"], code)]
-    flows, status = load_flows(latest)
+    flows, status = load_flows(latest, flow_expected)
     if not flows:
         return cands, [], status, False
     missing = [x for x in cands if x["code"] not in flows]
@@ -271,9 +272,10 @@ def industry_lookup():
         return lambda code: ""
 
 
-def build_message(rows, latest):
+def build_message(rows, latest, intraday=False):
     ind = industry_lookup()
-    lines = [f"[KRX TOP{min(TOP_N, len(rows))}] {latest:%m/%d} 장마감 기준", "A+B+C 85점 만점", ""]
+    when = f"{latest:%m/%d} {dt.datetime.now(KST):%H:%M} 장중" if intraday else f"{latest:%m/%d} 장마감"
+    lines = [f"[KRX TOP{min(TOP_N, len(rows))}] {when} 기준", "A+B+C 85점 만점", ""]
     for j, x in enumerate(rows[:TOP_N], 1):
         sector = ind(x["code"])
         lines.append(f"{j}. {x['name']} {x['score']}점 ({x['market']})")
@@ -282,9 +284,9 @@ def build_message(rows, latest):
     return "\n".join(lines)
 
 
-def send_sms(text, latest, force=False):
+def send_sms(text, latest, force=False, tag="TOP10"):
     SENT.mkdir(parents=True, exist_ok=True)
-    record = SENT / f"TOP10_{latest:%Y%m%d}.txt"
+    record = SENT / f"{tag}_{latest:%Y%m%d}.txt"
     if record.exists() and not force:
         log("이미 발송한 날짜라 건너뜀:", latest)
         return
@@ -344,6 +346,69 @@ def run_once(end, offline, require_date):
     return (rows, latest, status), None
 
 
+# ───────────────────────── 장중 모드 (한국투자증권 Open API) ─────────────────────────
+KIS_URL = "https://openapi.koreainvestment.com:9443"
+
+
+def kis_quotes(codes, calls_per_sec=15.0):
+    """종목별 현재가·누적거래량·누적거래대금. {code: (price, volume, value)}"""
+    key, secret = os.environ["KIS_APP_KEY"], os.environ["KIS_APP_SECRET"]
+    s = requests.Session()
+    r = s.post(f"{KIS_URL}/oauth2/tokenP", timeout=15,
+               json={"grant_type": "client_credentials", "appkey": key, "appsecret": secret})
+    r.raise_for_status()
+    headers = {"authorization": f"Bearer {r.json()['access_token']}", "appkey": key,
+               "appsecret": secret, "tr_id": "FHKST01010100", "custtype": "P"}
+    out, gap, last = {}, 1.0 / calls_per_sec, 0.0
+    for n, code in enumerate(codes, 1):
+        for attempt in range(4):
+            wait = gap - (time.monotonic() - last)
+            if wait > 0:
+                time.sleep(wait)
+            last = time.monotonic()
+            try:
+                r = s.get(f"{KIS_URL}/uapi/domestic-stock/v1/quotations/inquire-price", headers=headers,
+                          params={"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": code}, timeout=10)
+            except requests.RequestException:
+                time.sleep(1)
+                continue
+            if r.status_code >= 500 or "EGW00201" in r.text:  # 초당 호출 초과
+                time.sleep(1 + attempt)
+                continue
+            o = (r.json() if r.ok else {}).get("output") or {}
+            price = num(o.get("stck_prpr"))
+            if price and price > 0:
+                out[code] = (price, num(o.get("acml_vol")) or 0, num(o.get("acml_tr_pbmn")) or 0)
+            break
+        if n % 500 == 0:
+            log(f"  현재가 {n}/{len(codes)}")
+    return out
+
+
+def run_intraday(today: dt.date):
+    """어제까지 KRX 일봉 + 오늘 장중 현재가로 순위. 수급은 직전 거래일 마감 기준."""
+    prev = previous_session(today - dt.timedelta(days=1))
+    try:
+        log(f"수급 CSV {update_flows()} 기준 받음")
+    except Exception as e:
+        log(f"수급 CSV 갱신 실패: {e}")
+    prices, latest = load_prices(prev, offline=False)
+    if latest != prev:
+        return None, f"KRX 가격이 {prev} 까지 없음 (최신 {latest})"
+    codes = [c for c, r in prices.items() if prev in r]
+    log(f"직전 거래일 {prev}, 현재가 조회 {len(codes)}종목")
+    quotes = kis_quotes(codes)
+    if len(quotes) < len(codes) * 0.9:
+        return None, f"현재가 조회 실패가 많음 ({len(quotes)}/{len(codes)})"
+    for code, (price, vol, val) in quotes.items():
+        y = prices[code][prev]
+        prices[code][today] = {**y, "TDD_CLSPRC": price, "ACC_TRDVOL": vol, "ACC_TRDVAL": val}
+    rows, missing, status, has_b = rank(prices, today, flow_expected=prev)
+    if not has_b:
+        return None, f"수급 미일치로 85점 순위 불가: {status}"
+    return (rows, today, status + f" / 가격은 {dt.datetime.now(KST):%H:%M} 장중값"), None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--send", action="store_true", help="문자 발송")
@@ -351,8 +416,16 @@ def main():
     ap.add_argument("--wait", type=int, default=0, help="데이터 대기 최대 분 (15분 간격 재시도)")
     ap.add_argument("--offline", action="store_true", help="캐시와 저장된 CSV만 사용")
     ap.add_argument("--date", help="기준일 YYYY-MM-DD (기본: 오늘)")
+    ap.add_argument("--intraday", action="store_true", help="장중 현재가로 계산 (한국투자 API 필요)")
+    ap.add_argument("--start-at", help="HH:MM (KST)까지 기다렸다가 시작")
     args = ap.parse_args()
 
+    if args.start_at:
+        h, m = map(int, args.start_at.split(":"))
+        start = dt.datetime.now(KST).replace(hour=h, minute=m, second=0, microsecond=0)
+        if (secs := (start - dt.datetime.now(KST)).total_seconds()) > 0:
+            log(f"{args.start_at} 까지 {secs / 60:.0f}분 대기")
+            time.sleep(secs)
     now = dt.datetime.now(KST)
     if args.date:
         end = require = dt.date.fromisoformat(args.date)
@@ -368,7 +441,10 @@ def main():
 
     deadline = time.monotonic() + args.wait * 60
     while True:
-        result, why = run_once(end, args.offline, require)
+        if args.intraday:
+            result, why = run_intraday(require)
+        else:
+            result, why = run_once(end, args.offline, require)
         if result or time.monotonic() + 15 * 60 > deadline:
             break
         log("대기:", why, "→ 15분 뒤 재시도")
@@ -383,12 +459,15 @@ def main():
         log("수급까지 통과한 후보가 없습니다.")
         return
     path = save_report(rows, latest, status)
-    msg = build_message(rows, latest)
+    msg = build_message(rows, latest, args.intraday)
     log(status)
     log("결과 파일:", path)
     print("\n===== 문자 내용 =====\n" + msg + "\n====================")
+    if args.send and args.intraday and dt.datetime.now(KST).strftime("%H:%M") > "15:20":
+        log("15:20이 지나 장중 매수에 늦어 발송하지 않습니다.")
+        sys.exit(2)
     if args.send:
-        send_sms(msg, latest, args.force)
+        send_sms(msg, latest, args.force, "INTRA" if args.intraday else "TOP10")
     else:
         log("미리보기만 했습니다. 실제 발송은 --send")
 

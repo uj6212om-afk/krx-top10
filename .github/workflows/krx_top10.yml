@@ -1,0 +1,51 @@
+name: KRX TOP10 문자
+
+on:
+  schedule:
+    - cron: "30 9 * * 1-5"   # 평일 18:30 KST 시작, 데이터가 늦으면 최대 2시간 재시도
+  workflow_dispatch:
+    inputs:
+      send:
+        description: "체크하면 실제 문자 발송, 해제하면 미리보기만"
+        type: boolean
+        default: false
+
+concurrency: krx-top10
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      # KRX 가격 캐시와 발송 기록을 실행 사이에 보존 (중복 발송 방지)
+      - uses: actions/cache@v4
+        with:
+          path: |
+            cache
+            sent_records
+          key: krx-${{ github.run_id }}
+          restore-keys: krx-
+      - name: 순위 계산 및 발송
+        env:
+          KRX_AUTH_KEY: ${{ secrets.KRX_AUTH_KEY }}
+          SOLAPI_API_KEY: ${{ secrets.SOLAPI_API_KEY }}
+          SOLAPI_API_SECRET: ${{ secrets.SOLAPI_API_SECRET }}
+          SOLAPI_FROM: ${{ secrets.SOLAPI_FROM }}
+          SOLAPI_TO: ${{ secrets.SOLAPI_TO }}
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.send }}" = "true" ]; then
+            python krx_top10.py --send --wait 120
+          else
+            python krx_top10.py
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: krx-top10-result
+          path: results/
+          if-no-files-found: ignore

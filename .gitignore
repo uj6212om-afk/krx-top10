@@ -1,0 +1,7 @@
+cache/
+results/
+sent_records/
+data/
+.env
+__pycache__/
+*.tmp

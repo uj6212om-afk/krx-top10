@@ -92,6 +92,17 @@ def build_rows(data):
     return rows, market
 
 
+def score_v1(x):
+    """재설계안 V1: 앞 1년 데이터에서 두 기간 모두 방향이 같았던 특징만 사용 (최대 40점)."""
+    s = 10 if x["since"] <= 2 else 5 if x["since"] <= 9 else 0          # 급증이 최근일수록
+    s += 8 if 0 <= x["post"] < 3 else 4 if -3 <= x["post"] < 0 else 2 if 3 <= x["post"] < 10 else 0
+    s += 6 if x["ratio"] < 5 else 2                                      # 너무 과한 급증은 감점
+    s += 4 if x["amount"] < 1e10 else 0                                  # 급증일 거래대금 100억 미만
+    s += 6 if x["cap"] >= 1e12 else 2 if x["cap"] >= 2e11 else 0         # 시가총액
+    s += 6 if x["fluc"] >= 3 else 0                                      # 당일 강세
+    return s
+
+
 def summ(label, xs, out):
     if not xs:
         out.append(f"{label:30s} 없음")
@@ -125,6 +136,12 @@ def report(rows, market, title):
     cur = lambda x: (-x["score"], -x["ratio"], -x["amount"])
     summ("현재 점수 TOP10", top_by_day(rows, cur), out)
     summ("현재 점수 TOP3", top_by_day(rows, cur, 3), out)
+    v1 = lambda x: (-score_v1(x), -x["cap"])
+    summ("재설계 V1 TOP10", top_by_day(rows, v1), out)
+    summ("재설계 V1 TOP3", top_by_day(rows, v1, 3), out)
+    big = [x for x in rows if x["cap"] >= 2e11]
+    summ("V1 TOP10 (시총 2000억+만)", top_by_day(big, v1), out)
+    summ("V1 TOP3 (시총 2000억+만)", top_by_day(big, v1, 3), out)
     out.append("--- 점수 구간")
     for lo, hi in [(0, 30), (30, 40), (40, 46), (46, 56)]:
         summ(f"A+C {lo}~{hi - 1}", [x for x in rows if lo <= x["score"] < hi], out)

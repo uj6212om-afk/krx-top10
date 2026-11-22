@@ -316,6 +316,16 @@ def target_session(now: dt.datetime) -> dt.date | None:
         return today if today.weekday() < 5 else None
 
 
+def previous_session(day: dt.date) -> dt.date:
+    try:
+        import exchange_calendars as xc
+        return xc.get_calendar("XKRX").date_to_session(day.isoformat(), direction="previous").date()
+    except ImportError:
+        while day.weekday() >= 5:
+            day -= dt.timedelta(days=1)
+        return day
+
+
 def run_once(end, offline, require_date):
     flow_note = ""
     if not offline:
@@ -349,8 +359,11 @@ def main():
     else:
         require = target_session(now)
         if require is None:
-            log("오늘은 휴장일이라 종료합니다.")
-            return
+            if args.send:
+                log("오늘은 휴장일이라 종료합니다.")
+                return
+            require = previous_session(now.date())
+            log(f"오늘은 휴장일이라 직전 거래일 {require} 기준으로 미리보기합니다.")
         end = require
 
     deadline = time.monotonic() + args.wait * 60

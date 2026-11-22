@@ -176,6 +176,7 @@ def main():
     rows, market = build_rows(data)
     k.log(f"조건 통과 표본 {len(rows)}개")
     if args.dump:
+        k.OUT.mkdir(parents=True, exist_ok=True)
         with open(args.dump, "w", encoding="utf-8") as f:
             json.dump(rows, f, ensure_ascii=False)
     days = sorted({x["d"] for x in rows})

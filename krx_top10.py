@@ -154,7 +154,8 @@ def load_flows(latest: dt.date, expected: dt.date | None = None):
         if not m:
             return {}, "수급 CSV 기준일 표기 없음"
         flow_date = dt.date.fromisoformat(m.group(1))
-        if flow_date != expected:
+        ok_dates = expected if isinstance(expected, (set, tuple, list)) else {expected}
+        if flow_date not in ok_dates:
             return {}, f"수급 기준일 {flow_date} / 필요 기준일 {expected} 불일치"
         result = {}
         for r in csv.DictReader(f):
@@ -453,7 +454,7 @@ def bad_status(q, drop_loss) -> bool:
             or (drop_loss and (q["eps"] is None or q["eps"] <= 0)))
 
 
-def run_intraday(today: dt.date, kis=None):
+def run_intraday(today: dt.date, kis=None, preview=False):
     """어제까지 KRX 일봉 + 오늘 장중 현재가로 순위. 수급은 직전 거래일 마감 기준."""
     prev = previous_session(today - dt.timedelta(days=1))
     try:
@@ -473,7 +474,8 @@ def run_intraday(today: dt.date, kis=None):
         y = prices[code][prev]
         prices[code][today] = {**y, "TDD_CLSPRC": q["price"], "ACC_TRDVOL": q["vol"], "ACC_TRDVAL": q["val"]}
 
-    rows, missing, status, has_b = rank(prices, today, flow_expected=prev)
+    # 미리보기(발송 안 함)에서는 휴장일 시험을 위해 당일 수급도 허용
+    rows, missing, status, has_b = rank(prices, today, flow_expected={prev, today} if preview else prev)
     if not has_b:
         return None, f"수급 미일치로 85점 순위 불가: {status}"
     # 순위 후보만 종목 상태를 확인해 관리·경고·정지 종목을 뺀다 (상위 10개가 찰 때까지)
@@ -525,7 +527,7 @@ def main():
     deadline = time.monotonic() + args.wait * 60
     while True:
         if args.intraday:
-            result, why = run_intraday(require)
+            result, why = run_intraday(require, preview=not args.send)
         else:
             result, why = run_once(end, args.offline, require)
         if result or time.monotonic() + 15 * 60 > deadline:

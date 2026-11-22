@@ -32,6 +32,9 @@ CACHE = ROOT / "cache"
 OUT = ROOT / "results"
 SENT = ROOT / "sent_records"
 FLOW_FILE = ROOT / "data" / "foreign_flows.csv"
+PICKS_FILE = ROOT / "records" / "picks.csv"  # 보낸 추천 기록 (저장소에 커밋해 보존)
+COST = 0.0025  # 왕복 비용 가정: 수수료+세금+체결 차이
+LAST_PRICES: dict = {}
 
 KRX_URLS = {
     "KOSPI": "https://data-dbg.krx.co.kr/svc/apis/sto/stk_bydd_trd",
@@ -462,6 +465,8 @@ def run_intraday(today: dt.date, kis=None, preview=False):
     except Exception as e:
         log(f"수급 CSV 갱신 실패: {e}")
     prices, latest = load_prices(prev, offline=False)
+    LAST_PRICES.clear()
+    LAST_PRICES.update({c: dict(r) for c, r in prices.items()})  # 성적표용 (장마감 값만)
     if latest != prev:
         return None, f"KRX 가격이 {prev} 까지 없음 (최신 {latest})"
     codes = [c for c, r in prices.items() if prev in r and not is_excluded_section(r[prev])]
@@ -492,6 +497,68 @@ def run_intraday(today: dt.date, kis=None, preview=False):
     if dropped:
         log("관리·경고·정지 등으로 제외:", ", ".join(dropped))
     return (kept, today, status + f" / 가격은 {dt.datetime.now(KST):%H:%M} 장중값"), None
+
+
+# ───────────────────────── 성적표 ─────────────────────────
+def record_picks(rows, day, mode):
+    PICKS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    old = []
+    if PICKS_FILE.is_file():
+        with PICKS_FILE.open(encoding="utf-8-sig", newline="") as f:
+            old = [r for r in csv.DictReader(f) if r["date"] != day.isoformat()]  # 같은 날은 덮어씀
+    with PICKS_FILE.open("w", encoding="utf-8-sig", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["date", "mode", "rank", "code", "name", "score", "entry"])
+        w.writeheader()
+        w.writerows(old)
+        for j, x in enumerate(rows[:TOP_N], 1):
+            w.writerow(dict(date=day.isoformat(), mode=mode, rank=j, code=x["code"], name=x["name"],
+                            score=x.get("score"), entry=x["close"]))
+    log(f"추천 기록 저장: {PICKS_FILE}")
+
+
+def pick_returns(prices):
+    """기록된 추천마다 다음 거래일·5거래일 뒤 종가 수익률 (확정된 장마감 값만 사용)."""
+    if not PICKS_FILE.is_file():
+        return []
+    with PICKS_FILE.open(encoding="utf-8-sig", newline="") as f:
+        picks = list(csv.DictReader(f))
+    out = []
+    for p in picks:
+        d = dt.date.fromisoformat(p["date"])
+        series = sorted((day, num(r.get("TDD_CLSPRC"))) for day, r in prices.get(p["code"], {}).items() if day > d)
+        entry = num(p["entry"])
+        r1 = series[0][1] / entry - 1 if series and entry else None
+        r5 = series[4][1] / entry - 1 if len(series) >= 5 and entry else None
+        out.append({**p, "d": d, "r1": r1, "r5": r5})
+    return out
+
+
+def scorecard_text(prices, today):
+    res = pick_returns(prices)
+    if not res:
+        return None
+
+    def line(label, xs, key):
+        v = [x[key] for x in xs if x[key] is not None]
+        if not v:
+            return f"{label}: 아직 결과 없음"
+        a = sum(v) / len(v)
+        return (f"{label}: 평균 {a * 100:+.2f}% (비용후 {(a - COST) * 100:+.2f}%), "
+                f"오른 비율 {sum(x > 0 for x in v) / len(v) * 100:.0f}% ({len(v)}건)")
+
+    week = [x for x in res if (today - x["d"]).days <= 7]
+    top3 = [x for x in res if int(x["rank"]) <= 3]
+    lines = [f"[TOP10 성적표] {today:%m/%d}",
+             line("이번주 다음날", week, "r1"),
+             line("누적 다음날", res, "r1"),
+             line("누적 5일 보유", res, "r5"),
+             line("누적 TOP3 다음날", top3, "r1")]
+    best = sorted((x for x in week if x["r1"] is not None), key=lambda x: -x["r1"])
+    if best:
+        lines.append(f"이번주 최고 {best[0]['name']} {best[0]['r1'] * 100:+.1f}%, "
+                     f"최저 {best[-1]['name']} {best[-1]['r1'] * 100:+.1f}%")
+    lines.append("※ 15:02 가격에 사서 종가에 판 것으로 계산")
+    return "\n".join(lines)
 
 
 def main():
@@ -551,8 +618,15 @@ def main():
     if args.send and args.intraday and dt.datetime.now(KST).strftime("%H:%M") > "15:20":
         log("15:20이 지나 장중 매수에 늦어 발송하지 않습니다.")
         sys.exit(2)
+    card = scorecard_text(LAST_PRICES, latest) if args.intraday else None
+    if card:
+        print("\n===== 성적표 =====\n" + card + "\n==================")
     if args.send:
         send_sms(msg, latest, args.force, "INTRA" if args.intraday else "TOP10")
+        if args.intraday:
+            record_picks(rows, latest, "intraday")
+            if card and latest.weekday() == 4:  # 금요일엔 주간 성적표도 보냄
+                send_sms(card, latest, args.force, "WEEKLY")
     else:
         log("미리보기만 했습니다. 실제 발송은 --send")
 

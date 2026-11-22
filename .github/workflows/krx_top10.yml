@@ -17,6 +17,9 @@ on:
 
 concurrency: krx-top10
 
+permissions:
+  contents: write   # 추천 기록(records/picks.csv) 커밋용
+
 jobs:
   run:
     runs-on: ubuntu-latest
@@ -53,6 +56,16 @@ jobs:
             [ "${{ inputs.mode }}" = "intraday" ] && ARGS="--intraday"
             [ "${{ inputs.send }}" = "true" ] && ARGS="$ARGS --send"
             python krx_top10.py $ARGS
+          fi
+      - name: 추천 기록 저장
+        if: always()
+        run: |
+          if [ -n "$(git status --porcelain records)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add records
+            git commit -m "추천 기록 $(TZ=Asia/Seoul date +%F)"
+            git pull --rebase -q origin "${GITHUB_REF_NAME}" && git push -q origin "HEAD:${GITHUB_REF_NAME}"
           fi
       - uses: actions/upload-artifact@v4
         if: always()

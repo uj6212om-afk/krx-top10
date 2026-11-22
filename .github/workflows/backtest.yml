@@ -1,0 +1,39 @@
+name: 점수표 과거 시험
+
+on:
+  workflow_dispatch:
+    inputs:
+      fetch_from:
+        description: "이 날짜부터 KRX 일봉을 받아 시험 (YYYY-MM-DD)"
+        default: "2024-01-01"
+
+concurrency: krx-backtest
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: echo "PYTHONUNBUFFERED=1" >> $GITHUB_ENV
+      - uses: actions/cache@v4
+        with:
+          path: |
+            cache
+            sent_records
+          key: krx-${{ github.run_id }}
+          restore-keys: krx-
+      - name: 과거 데이터 받기 및 시험
+        env:
+          KRX_AUTH_KEY: ${{ secrets.KRX_AUTH_KEY }}
+        run: python backtest.py --fetch-from "${{ inputs.fetch_from }}" --dump results/backtest_rows.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: backtest-result
+          path: results/
+          if-no-files-found: ignore

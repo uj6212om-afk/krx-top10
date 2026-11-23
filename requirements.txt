@@ -1,3 +1,4 @@
 requests>=2.31
 solapi>=5
 exchange_calendars>=4.5
+socksio>=1.0  # 솔라피 요청을 Vultr SOCKS 터널로 보낼 때 (httpx)

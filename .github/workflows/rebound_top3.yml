@@ -20,6 +20,10 @@ on:
       start_at:
         description: "HH:MM (KST)까지 기다렸다가 조회 시작 (비우면 바로)"
         default: ""
+      late:
+        description: "15:20이 지나도 발송 (놓친 날 늦게 보내기)"
+        type: boolean
+        default: false
 
 concurrency: rebound-top3
 
@@ -47,6 +51,15 @@ jobs:
           restore-keys: |
             rebound-
             krx-
+      - name: Vultr 접속 키 준비 (솔라피 허용 IP 경유)
+        env:
+          VULTR_SSH_KEY: ${{ secrets.VULTR_SSH_KEY }}
+        run: |
+          if [ -n "$VULTR_SSH_KEY" ]; then
+            mkdir -p ~/.ssh && printf '%s\n' "$VULTR_SSH_KEY" > ~/.ssh/vultr_key && chmod 600 ~/.ssh/vultr_key
+          else
+            echo "::warning::VULTR_SSH_KEY 없음 - 솔라피가 IP를 막으면 문자가 실패합니다"
+          fi
       - name: 종목 선정 및 발송
         env:
           KRX_AUTH_KEY: ${{ secrets.KRX_AUTH_KEY }}
@@ -56,6 +69,8 @@ jobs:
           SOLAPI_API_SECRET: ${{ secrets.SOLAPI_API_SECRET }}
           SOLAPI_FROM: ${{ secrets.SOLAPI_FROM }}
           SOLAPI_TO: ${{ secrets.SOLAPI_TO }}
+          VULTR_HOST: ${{ secrets.VULTR_HOST }}
+          VULTR_USER: ${{ secrets.VULTR_USER }}
           # 선정 기준 기본값은 rebound_top3.py 의 CFG. 바꾸려면 저장소 Variables에 RB_... 등록
           RB_DROP_MIN: ${{ vars.RB_DROP_MIN }}
           RB_DROP_MAX: ${{ vars.RB_DROP_MAX }}
@@ -78,6 +93,7 @@ jobs:
             ARGS=""
             [ "${{ inputs.mode }}" = "close" ] && ARGS="--close"
             [ "${{ inputs.send }}" = "true" ] && ARGS="$ARGS --send"
+            [ "${{ inputs.late }}" = "true" ] && ARGS="$ARGS --late"
             [ -n "${{ inputs.start_at }}" ] && ARGS="$ARGS --start-at ${{ inputs.start_at }}"
             python rebound_top3.py $ARGS
           fi

@@ -42,6 +42,15 @@ jobs:
             sent_records
           key: krx-${{ github.run_id }}
           restore-keys: krx-
+      - name: Vultr 접속 키 준비 (솔라피 허용 IP 경유)
+        env:
+          VULTR_SSH_KEY: ${{ secrets.VULTR_SSH_KEY }}
+        run: |
+          if [ -n "$VULTR_SSH_KEY" ]; then
+            mkdir -p ~/.ssh && printf '%s\n' "$VULTR_SSH_KEY" > ~/.ssh/vultr_key && chmod 600 ~/.ssh/vultr_key
+          else
+            echo "::warning::VULTR_SSH_KEY 없음 - 솔라피가 IP를 막으면 문자가 실패합니다"
+          fi
       - name: 순위 계산 및 발송
         env:
           KRX_AUTH_KEY: ${{ secrets.KRX_AUTH_KEY }}
@@ -51,6 +60,8 @@ jobs:
           SOLAPI_API_SECRET: ${{ secrets.SOLAPI_API_SECRET }}
           SOLAPI_FROM: ${{ secrets.SOLAPI_FROM }}
           SOLAPI_TO: ${{ secrets.SOLAPI_TO }}
+          VULTR_HOST: ${{ secrets.VULTR_HOST }}
+          VULTR_USER: ${{ secrets.VULTR_USER }}
         run: |
           if [ "${{ github.event_name }}" = "schedule" ]; then
             python krx_top10.py --intraday --send --start-at 15:02

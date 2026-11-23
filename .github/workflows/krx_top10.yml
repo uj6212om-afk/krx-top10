@@ -17,6 +17,10 @@ on:
         description: "체크하면 실제 문자 발송, 해제하면 미리보기만"
         type: boolean
         default: false
+      late:
+        description: "15:20이 지나도 발송 (놓친 날 늦게 보내기)"
+        type: boolean
+        default: false
 
 concurrency: krx-top10
 
@@ -69,6 +73,7 @@ jobs:
             ARGS=""
             [ "${{ inputs.mode }}" = "intraday" ] && ARGS="--intraday"
             [ "${{ inputs.send }}" = "true" ] && ARGS="$ARGS --send"
+            [ "${{ inputs.late }}" = "true" ] && ARGS="$ARGS --late"
             python krx_top10.py $ARGS
           fi
       - name: 추천 기록 저장

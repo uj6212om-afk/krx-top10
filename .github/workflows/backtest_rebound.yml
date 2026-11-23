@@ -1,8 +1,6 @@
 name: 바닥횡보 기준 과거 시험
 
 on:
-  push:
-    branches: [rebound-verify]   # TEMP: 시험 실행용, 합치기 전 삭제
   workflow_dispatch:
     inputs:
       fetch_from:

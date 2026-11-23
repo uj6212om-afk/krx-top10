@@ -1,8 +1,6 @@
 name: 바닥횡보 급등 TOP3 문자
 
 on:
-  push:
-    branches: [rebound-top3]   # TEMP: 미리보기 시험용, 합치기 전 삭제
   schedule:
     - cron: "30 5 * * 1-5"   # 평일 14:30 KST 시작 → 15:05 현재가 조회, 15:10 발송
   workflow_dispatch:

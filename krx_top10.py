@@ -609,6 +609,10 @@ def main():
             log(f"오늘은 휴장일이라 직전 거래일 {require} 기준으로 미리보기합니다.")
         end = require
 
+    if args.send and args.intraday and not args.force and (SENT / f"INTRA_{require:%Y%m%d}.txt").exists():
+        log(f"{require} 장중 문자는 이미 보냈습니다. (예약 실행 중복) 종료합니다.")
+        return
+
     deadline = time.monotonic() + args.wait * 60
     while True:
         if args.intraday:

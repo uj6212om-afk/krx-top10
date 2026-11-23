@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import argparse
+import bisect
 import csv
 import datetime as dt
 import os
@@ -45,6 +46,9 @@ CFG = dict(
     VOL_AVG_DAYS=_env("RB_VOL_AVG_DAYS", 20),  # 평균 거래량 기간
     VOL_MULT=_env("RB_VOL_MULT", 2.0),        # 오늘 거래량 / 평균 거래량 최소 배수
     RISE_MIN=_env("RB_RISE_MIN", 10.0),       # 오늘 최소 상승률 %
+    RISE_MAX=_env("RB_RISE_MAX", 25.0),       # 오늘 최대 상승률 % (과열·상한가 근처 제외)
+    MIN_VALUE=_env("RB_MIN_VALUE", 30.0),     # 오늘 최소 거래대금 (억 원)
+    SUSPEND_DAYS=_env("RB_SUSPEND_DAYS", 60),  # 최근 이 기간(거래일) 거래정지 이력 있으면 제외
     PULLBACK_MAX=_env("RB_PULLBACK_MAX", 3.0),  # 고가 대비 현재가 하락 허용폭 %
     MIN_PRICE=_env("RB_MIN_PRICE", 1000.0),   # 최소 주가 (원)
     MIN_CAP=_env("RB_MIN_CAP", 500.0),        # 최소 시가총액 (억 원)
@@ -67,18 +71,32 @@ def bars_of(records, upto: dt.date):
             continue
         out.append(dict(d=d, close=c, open=num(r.get("TDD_OPNPRC")) or c, high=num(r.get("TDD_HGPRC")) or c,
                         low=num(r.get("TDD_LWPRC")) or c, vol=num(r.get("ACC_TRDVOL")) or 0,
+                        val=num(r.get("ACC_TRDVAL")) or 0,
                         cap=num(r.get("MKTCAP")) or 0, name=str(r.get("ISU_NM", "")),
                         market=r.get("_market", "")))
     return out
 
 
-def check(code, bars, cfg=CFG):
-    """bars 의 마지막 막대가 '오늘'. 통과하면 특징값 dict, 아니면 None."""
-    n = len(bars)
+def suspended(bars, t, sessions, days):
+    """최근 days 거래일 안에 거래정지(거래량 0 또는 시세 빠진 날)가 있었는지."""
+    if days <= 0 or t < 1:
+        return False
+    lo = max(0, t - days)
+    if any(b["vol"] <= 0 for b in bars[lo:t + 1]):
+        return True
+    if sessions:
+        a = bisect.bisect_left(sessions, bars[lo]["d"])
+        z = bisect.bisect_right(sessions, bars[t]["d"])
+        return z - a > t - lo + 1  # 시장은 열렸는데 이 종목 시세가 없는 날
+    return False
+
+
+def check(code, bars, cfg=CFG, t=None, sessions=None):
+    """bars[t] (기본: 마지막 막대)가 '오늘'. 통과하면 특징값 dict, 아니면 None."""
+    t = len(bars) - 1 if t is None else t
     need = max(cfg["PEAK_DAYS"], cfg["VOL_AVG_DAYS"]) + 1
-    if n < cfg["BOX_MIN_DAYS"] + cfg["VOL_AVG_DAYS"] + 2:
+    if t + 1 < cfg["BOX_MIN_DAYS"] + cfg["VOL_AVG_DAYS"] + 2:
         return None
-    t = n - 1
     today, prev = bars[t], bars[t - 1]
     price = today["close"]
     # 7. 주가·시총
@@ -89,7 +107,9 @@ def check(code, bars, cfg=CFG):
         return None
     # 4. 오늘 상승률
     rise = (price / prev["close"] - 1) * 100
-    if rise < cfg["RISE_MIN"]:
+    if not cfg["RISE_MIN"] <= rise <= cfg["RISE_MAX"]:
+        return None
+    if today["val"] < cfg["MIN_VALUE"] * 1e8:
         return None
     # 6. 밀리지 않음 (고가 대비)
     high = max(today["high"] or price, price)
@@ -127,8 +147,10 @@ def check(code, bars, cfg=CFG):
         return None
     if today["low"] and today["low"] < bottom:
         return None
+    if suspended(bars, t, sessions, cfg["SUSPEND_DAYS"]):
+        return None
     return dict(code=code, name=today["name"] or prev["name"], market=prev["market"], price=price,
-                rise=round(rise, 1), pullback=round(pullback, 1), vol_ratio=round(vol_ratio, 1),
+                rise=round(rise, 1), value=today["val"], pullback=round(pullback, 1), vol_ratio=round(vol_ratio, 1),
                 drop=round(drop, 1), box_days=box_days, box_range=round(box_range, 1),
                 box_top=max(closes), peak_date=hist[p]["d"], bottom_date=hist[b]["d"], cap=cap)
 
@@ -221,15 +243,16 @@ def scan(today: dt.date, intraday: bool, offline: bool):
             raise RuntimeError(f"현재가 조회 실패가 많음 ({len(quotes)}/{len(codes)})")
         for c, q in quotes.items():
             y = prices[c][base_day]
-            prices[c][today] = {**y, "TDD_CLSPRC": q["price"], "ACC_TRDVOL": q["vol"],
+            prices[c][today] = {**y, "TDD_CLSPRC": q["price"], "ACC_TRDVOL": q["vol"], "ACC_TRDVAL": q["val"],
                                 "TDD_HGPRC": q.get("high") or q["price"], "TDD_LWPRC": q.get("low") or q["price"],
                                 "TDD_OPNPRC": q.get("open") or q["price"]}
     day = today if intraday else latest
+    sessions = sorted({d for r in prices.values() for d in r})
     cands = []
     for c in codes:
         if day not in prices[c]:
             continue
-        x = check(c, bars_of(prices[c], day))
+        x = check(c, bars_of(prices[c], day), sessions=sessions)
         if x:
             cands.append(x)
     log(f"가격·거래량·횡보 조건 통과 {len(cands)}종목: " + ", ".join(x["name"] for x in cands))
@@ -250,7 +273,7 @@ def scan(today: dt.date, intraday: bool, offline: bool):
             kept.append(x)
         rows = kept
     status = f"조건 통과 {len(cands)} → 수급 통과 {len(rows)} / 수급 CSV: {fstatus}"
-    return rows[:CFG["TOP_N"]], status, day
+    return rows[:CFG["TOP_N"]], status, day, prices
 
 
 def build_message(rows, day, intraday):
@@ -268,21 +291,82 @@ def build_message(rows, day, intraday):
     return "\n".join(lines)
 
 
-def record(rows, day):
+REC_COLS = ["date", "rank", "code", "name", "score", "entry", "rise", "vol_ratio", "box_days", "flow_src",
+            "est_frgn", "est_orgn", "close", "close_vs_entry", "r1", "r5", "conf_frgn", "conf_orgn"]
+
+
+def load_records():
+    if not PICKS_FILE.is_file():
+        return []
+    with PICKS_FILE.open(encoding="utf-8-sig", newline="") as f:
+        return [{c: r.get(c, "") for c in REC_COLS} for r in csv.DictReader(f)]
+
+
+def save_records(recs):
     PICKS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    old = []
-    if PICKS_FILE.is_file():
-        with PICKS_FILE.open(encoding="utf-8-sig", newline="") as f:
-            old = [r for r in csv.DictReader(f) if r["date"] != day.isoformat()]
-    cols = ["date", "rank", "code", "name", "score", "entry", "rise", "vol_ratio", "box_days", "flow_src"]
     with PICKS_FILE.open("w", encoding="utf-8-sig", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=cols)
+        w = csv.DictWriter(f, fieldnames=REC_COLS)
         w.writeheader()
-        w.writerows(old)
-        for j, x in enumerate(rows, 1):
-            w.writerow(dict(date=day.isoformat(), rank=j, code=x["code"], name=x["name"], score=x["score"],
-                            entry=x["price"], rise=x["rise"], vol_ratio=x["vol_ratio"],
-                            box_days=x["box_days"], flow_src=x["flow_src"]))
+        w.writerows(recs)
+
+
+def record(rows, day):
+    recs = [r for r in load_records() if r["date"] != day.isoformat()]  # 같은 날은 덮어씀
+    for j, x in enumerate(rows, 1):
+        recs.append({**{c: "" for c in REC_COLS}, **dict(
+            date=day.isoformat(), rank=j, code=x["code"], name=x["name"], score=x["score"], entry=x["price"],
+            rise=x["rise"], vol_ratio=x["vol_ratio"], box_days=x["box_days"], flow_src=x["flow_src"],
+            est_frgn=x["frgn"], est_orgn=x["orgn"])})
+    save_records(recs)
+
+
+def update_records(prices, flows, flow_date):
+    """지난 추천에 확정 종가(15:10 이후 밀림)·다음날·5일 수익률·확정 수급을 채운다."""
+    recs = load_records()
+    for r in recs:
+        d, entry = dt.date.fromisoformat(r["date"]), num(r["entry"])
+        series = sorted((day, num(b.get("TDD_CLSPRC"))) for day, b in prices.get(r["code"], {}).items()
+                        if day >= d)  # 호출 쪽에서 오늘 장중값은 빼고 넘김 (확정 종가만)
+        series = [(day, c) for day, c in series if c]
+        same = [c for day, c in series if day == d]
+        after = [c for day, c in series if day > d]
+        if same and entry and not r["close"]:
+            r["close"] = same[0]
+            r["close_vs_entry"] = round((same[0] / entry - 1) * 100, 2)
+        if after and entry and not r["r1"]:
+            r["r1"] = round((after[0] / entry - 1) * 100, 2)
+        if len(after) >= 5 and entry and not r["r5"]:
+            r["r5"] = round((after[4] / entry - 1) * 100, 2)
+        if flow_date == d and r["code"] in flows and not r["conf_frgn"]:
+            r["conf_frgn"], r["conf_orgn"] = flows[r["code"]]["f_1d_sh"], flows[r["code"]]["i_1d_sh"]
+    if recs:
+        save_records(recs)
+    return recs
+
+
+def weekly_lines(recs, today):
+    """금요일 문자에 붙일 성적 요약."""
+    def mean(key, xs):
+        v = [num(x[key]) for x in xs if num(x[key]) is not None]
+        return (sum(v) / len(v), sum(a > 0 for a in v) / len(v) * 100, len(v)) if v else None
+
+    week = [r for r in recs if (today - dt.date.fromisoformat(r["date"])).days <= 7]
+    out = ["", "[성적] 15:10 가격에 샀다면"]
+    for label, xs in (("이번주", week), ("누적", recs)):
+        parts = []
+        for key, name in (("close_vs_entry", "종가"), ("r1", "다음날"), ("r5", "5일")):
+            m = mean(key, xs)
+            if m:
+                parts.append(f"{name}{m[0]:+.1f}%")
+        n = mean("r1", xs)
+        out.append(f"{label}: " + (" ".join(parts) + (f" (다음날 오른 비율 {n[1]:.0f}%, {n[2]}건)" if n else "")
+                                   if parts else "아직 결과 없음"))
+    est = [r for r in recs if r["conf_frgn"] != "" and r["flow_src"] == "장중"]
+    if est:
+        ok = sum((num(r["est_frgn"]) > 0 or num(r["est_orgn"]) > 0) == (num(r["conf_frgn"]) > 0 or num(r["conf_orgn"]) > 0)
+                 for r in est)
+        out.append(f"장중 추정 수급이 확정치와 맞은 비율 {ok / len(est) * 100:.0f}% ({len(est)}건)")
+    return out
 
 
 def wait_until(hhmm):
@@ -319,9 +403,18 @@ def main():
     if args.start_at:
         wait_until(args.start_at)
 
-    rows, status, day = scan(today, intraday, args.offline)
+    rows, status, day, prices = scan(today, intraday, args.offline)
     log(status)
     msg = build_message(rows, day, intraday)
+    if args.send and intraday:
+        try:  # 지난 추천 성적 채우기 (KRX 확정 종가·확정 수급)
+            flows, _ = k.load_flows(k.previous_session(day - dt.timedelta(days=1)))
+            recs = update_records({c: {d: b for d, b in r.items() if d < day} for c, r in prices.items()},
+                                  flows, k.previous_session(day - dt.timedelta(days=1)))
+            if recs and day.weekday() == 4:
+                msg = msg.replace("\n\n※ 탐색용", "\n" + "\n".join(weekly_lines(recs, day)) + "\n\n※ 탐색용")
+        except Exception as e:
+            log("성적 기록 갱신 실패:", e)
     print("\n===== 문자 내용 =====\n" + msg + "\n====================")
     for x in rows:
         log("  상세:", {a: (str(b) if isinstance(b, dt.date) else b) for a, b in x.items()})

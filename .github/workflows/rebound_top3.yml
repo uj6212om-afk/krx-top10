@@ -52,6 +52,10 @@ jobs:
           SOLAPI_TO: ${{ secrets.SOLAPI_TO }}
           # 선정 기준 기본값은 rebound_top3.py 의 CFG. 바꾸려면 저장소 Variables에 RB_... 등록
           RB_DROP_MIN: ${{ vars.RB_DROP_MIN }}
+          RB_DROP_MAX: ${{ vars.RB_DROP_MAX }}
+          RB_RISE_MAX: ${{ vars.RB_RISE_MAX }}
+          RB_MIN_VALUE: ${{ vars.RB_MIN_VALUE }}
+          RB_SUSPEND_DAYS: ${{ vars.RB_SUSPEND_DAYS }}
           RB_BOX_MIN_DAYS: ${{ vars.RB_BOX_MIN_DAYS }}
           RB_BOX_RANGE: ${{ vars.RB_BOX_RANGE }}
           RB_VOL_MULT: ${{ vars.RB_VOL_MULT }}

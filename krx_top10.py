@@ -637,7 +637,7 @@ def main():
     log(status)
     log("결과 파일:", path)
     print("\n===== 문자 내용 =====\n" + msg + "\n====================")
-    if args.send and args.intraday and dt.datetime.now(KST).strftime("%H:%M") > "15:20":
+    if args.send and args.intraday and not args.force and dt.datetime.now(KST).strftime("%H:%M") > "15:20":
         log("15:20이 지나 장중 매수에 늦어 발송하지 않습니다.")
         sys.exit(2)
     card = scorecard_text(LAST_PRICES, latest) if args.intraday else None

@@ -57,7 +57,7 @@ jobs:
           else
             ARGS=""
             [ "${{ inputs.mode }}" = "intraday" ] && ARGS="--intraday"
-            [ "${{ inputs.send }}" = "true" ] && ARGS="$ARGS --send"
+            [ "${{ inputs.send }}" = "true" ] && ARGS="$ARGS --send --force"  # 수동 발송은 시간 제한 없이
             python krx_top10.py $ARGS
           fi
       - name: 추천 기록 저장

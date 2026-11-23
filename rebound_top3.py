@@ -41,15 +41,16 @@ def _env(name, default):
 CFG = dict(
     PEAK_DAYS=_env("RB_PEAK_DAYS", 120),      # 고점을 찾는 기간 (거래일, 약 6개월)
     DROP_MIN=_env("RB_DROP_MIN", 20.0),       # 고점 대비 최저점까지 최소 하락폭 %
+    DROP_MAX=_env("RB_DROP_MAX", 40.0),       # 최대 하락폭 % (과거 시험: 40% 넘게 무너진 종목은 5일 성적 나쁨)
     BOX_MIN_DAYS=_env("RB_BOX_MIN_DAYS", 10),  # 최저점 이후 횡보 최소 기간 (거래일, 2주)
-    BOX_RANGE=_env("RB_BOX_RANGE", 20.0),     # 횡보 구간 종가 최고/최저 차이 상한 %
+    BOX_RANGE=_env("RB_BOX_RANGE", 15.0),     # 횡보 구간 종가 최고/최저 차이 상한 % (과거 시험: 15%가 20%보다 나음)
     VOL_AVG_DAYS=_env("RB_VOL_AVG_DAYS", 20),  # 평균 거래량 기간
     VOL_MULT=_env("RB_VOL_MULT", 2.0),        # 오늘 거래량 / 평균 거래량 최소 배수
     RISE_MIN=_env("RB_RISE_MIN", 10.0),       # 오늘 최소 상승률 %
-    RISE_MAX=_env("RB_RISE_MAX", 25.0),       # 오늘 최대 상승률 % (과열·상한가 근처 제외)
-    MIN_VALUE=_env("RB_MIN_VALUE", 30.0),     # 오늘 최소 거래대금 (억 원)
+    RISE_MAX=_env("RB_RISE_MAX", 30.0),       # 오늘 최대 상승률 % (과거 시험: 상한가 종목이 오히려 좋아 기본은 제한 없음)
+    MIN_VALUE=_env("RB_MIN_VALUE", 10.0),     # 오늘 최소 거래대금 (억 원, 체결 가능한 최소 유동성)
     SUSPEND_DAYS=_env("RB_SUSPEND_DAYS", 60),  # 최근 이 기간(거래일) 거래정지 이력 있으면 제외
-    PULLBACK_MAX=_env("RB_PULLBACK_MAX", 3.0),  # 고가 대비 현재가 하락 허용폭 %
+    PULLBACK_MAX=_env("RB_PULLBACK_MAX", 2.0),  # 고가 대비 현재가 하락 허용폭 % (과거 시험: 2~3% 구간 가장 나쁨)
     MIN_PRICE=_env("RB_MIN_PRICE", 1000.0),   # 최소 주가 (원)
     MIN_CAP=_env("RB_MIN_CAP", 500.0),        # 최소 시가총액 (억 원)
     TOP_N=_env("RB_TOP_N", 3),
@@ -134,7 +135,7 @@ def check(code, bars, cfg=CFG, t=None, sessions=None):
     b = p + min(range(len(after)), key=lambda i: after[i]["low"])
     bottom = hist[b]["low"]
     drop = (1 - bottom / peak) * 100
-    if drop < cfg["DROP_MIN"]:
+    if not cfg["DROP_MIN"] <= drop <= cfg["DROP_MAX"]:
         return None
     # 2. 최저점 이후 횡보 기간·폭, 오늘도 최저점 미이탈
     box = hist[b:]
@@ -164,7 +165,8 @@ def score(x, cfg=CFG):
     s += flow / 2 if x["flow_src"] == "전일" else flow   # 전일 확정치로 대신했으면 절반
     s += min(15, x["box_days"] / 2)                       # 10일 5점 … 30일 이상 15점
     s += 10 * max(0, 1 - x["box_range"] / cfg["BOX_RANGE"])
-    s += 10 if x["rise"] < 15 else 7 if x["rise"] < 22 else 4  # 너무 오른 종목은 덜 줌
+    # 과거 시험: 상한가 근처(25%+)가 가장 좋고 15~25%는 나쁨
+    s += 10 if x["rise"] >= 25 else 6 if x["rise"] < 15 else 2
     return round(s, 1)
 
 

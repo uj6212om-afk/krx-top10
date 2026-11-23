@@ -48,7 +48,8 @@ def outcomes(bars, t):
 
 
 def build(data):
-    loose = {**rb.CFG, "BOX_RANGE": 25.0, "RISE_MAX": 999.0, "MIN_VALUE": 0.0, "SUSPEND_DAYS": 0}
+    loose = {**rb.CFG, "BOX_RANGE": 25.0, "RISE_MAX": 999.0, "MIN_VALUE": 0.0, "SUSPEND_DAYS": 0,
+             "PULLBACK_MAX": 3.0, "DROP_MAX": 101.0}
     sessions = sorted({d for r in data.values() for d in r})
     sig, ctrl = [], []
     for c, recs in data.items():
@@ -69,9 +70,16 @@ def build(data):
             if x:
                 x.update(o, d=b["d"], susp=rb.suspended(bars, t, sessions, rb.CFG["SUSPEND_DAYS"]),
                          frgn=1, orgn=0, flow_src="확정")
-                x["score"] = rb.score(x, {**rb.CFG, "BOX_RANGE": 25.0})
+                x["score"] = rb.score(x, rb.CFG)
                 sig.append(x)
     return sig, ctrl
+
+
+def passes(x, c=rb.CFG):
+    """rebound_top3 현재 기본값(수급 제외)을 통과하는지."""
+    return (x["box_range"] <= c["BOX_RANGE"] and c["RISE_MIN"] <= x["rise"] <= c["RISE_MAX"]
+            and x["value"] >= c["MIN_VALUE"] * 1e8 and not x["susp"] and x["pullback"] <= c["PULLBACK_MAX"]
+            and c["DROP_MIN"] <= x["drop"] <= c["DROP_MAX"])
 
 
 def avg(v):
@@ -114,6 +122,9 @@ def report(sig, ctrl, title):
         ("폭20 + 셋 다", [x for x in base if x["rise"] <= 25 and x["value"] >= 3e9 and not x["susp"]]),
         ("폭15 + 셋 다", [x for x in sig if x["box_range"] <= 15 and x["rise"] <= 25
                          and x["value"] >= 3e9 and not x["susp"]]),
+        ("1차안(폭20,상승25이하,대금30억,정지)", [x for x in base if x["rise"] <= 25 and x["value"] >= 3e9
+                                         and not x["susp"]]),
+        ("추천안(현재 기본값)", [x for x in sig if passes(x)]),
     ]
     for label, xs in variants:
         out.append(line(label, xs))
@@ -153,8 +164,8 @@ def main():
     if mid:
         out += [""] + report([x for x in sig if x["d"] < mid], [x for x in ctrl if x["d"] < mid], f"앞 절반 (~{mid})")
         out += [""] + report([x for x in sig if x["d"] >= mid], [x for x in ctrl if x["d"] >= mid], f"뒤 절반 ({mid}~)")
-    out += ["", "--- 최근 신호 30건 (폭20)"]
-    for x in sorted((x for x in sig if x["box_range"] <= 20), key=lambda x: x["d"])[-30:]:
+    out += ["", "--- 최근 신호 30건 (추천안)"]
+    for x in sorted((x for x in sig if passes(x)), key=lambda x: x["d"])[-30:]:
         out.append(f"{x['d']} {x['name']:10s} +{x['rise']:.1f}% 대금{x['value'] / 1e8:.0f}억 폭{x['box_range']:.0f}% "
                    f"{x['box_days']}일 | 다음날 {x['r1']:+.1f}% 5일 {x['r5']:+.1f}%")
     text = "\n".join(out)

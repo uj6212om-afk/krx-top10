@@ -1,0 +1,82 @@
+name: 바닥횡보 급등 TOP3 문자
+
+on:
+  schedule:
+    - cron: "30 5 * * 1-5"   # 평일 14:30 KST 시작 → 15:05 현재가 조회, 15:10 발송
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "intraday = 지금 장중 가격 기준, close = 직전 장마감 기준"
+        type: choice
+        options: [intraday, close]
+        default: intraday
+      send:
+        description: "체크하면 실제 문자 발송, 해제하면 미리보기만"
+        type: boolean
+        default: false
+
+concurrency: rebound-top3
+
+permissions:
+  contents: write   # 추천 기록(records/rebound_picks.csv) 커밋용
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: echo "PYTHONUNBUFFERED=1" >> $GITHUB_ENV
+      # KRX 가격 캐시는 TOP10 쪽 캐시도 이어받아 다시 받지 않음
+      - uses: actions/cache@v4
+        with:
+          path: |
+            cache
+            sent_records
+          key: rebound-${{ github.run_id }}
+          restore-keys: |
+            rebound-
+            krx-
+      - name: 종목 선정 및 발송
+        env:
+          KRX_AUTH_KEY: ${{ secrets.KRX_AUTH_KEY }}
+          KIS_APP_KEY: ${{ secrets.KIS_APP_KEY }}
+          KIS_APP_SECRET: ${{ secrets.KIS_APP_SECRET }}
+          SOLAPI_API_KEY: ${{ secrets.SOLAPI_API_KEY }}
+          SOLAPI_API_SECRET: ${{ secrets.SOLAPI_API_SECRET }}
+          SOLAPI_FROM: ${{ secrets.SOLAPI_FROM }}
+          SOLAPI_TO: ${{ secrets.SOLAPI_TO }}
+          # 선정 기준 기본값은 rebound_top3.py 의 CFG. 바꾸려면 저장소 Variables에 RB_... 등록
+          RB_DROP_MIN: ${{ vars.RB_DROP_MIN }}
+          RB_BOX_MIN_DAYS: ${{ vars.RB_BOX_MIN_DAYS }}
+          RB_BOX_RANGE: ${{ vars.RB_BOX_RANGE }}
+          RB_VOL_MULT: ${{ vars.RB_VOL_MULT }}
+          RB_RISE_MIN: ${{ vars.RB_RISE_MIN }}
+          RB_PULLBACK_MAX: ${{ vars.RB_PULLBACK_MAX }}
+          RB_MIN_PRICE: ${{ vars.RB_MIN_PRICE }}
+          RB_MIN_CAP: ${{ vars.RB_MIN_CAP }}
+          RB_SEND_EMPTY: ${{ vars.RB_SEND_EMPTY }}
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            # TOP10 문자가 15:02에 한국투자 API를 쓰므로 겹치지 않게 15:05 시작
+            python rebound_top3.py --send --start-at 15:05
+          else
+            ARGS=""
+            [ "${{ inputs.mode }}" = "close" ] && ARGS="--close"
+            [ "${{ inputs.send }}" = "true" ] && ARGS="$ARGS --send"
+            python rebound_top3.py $ARGS
+          fi
+      - name: 추천 기록 저장
+        if: always()
+        run: |
+          if [ -n "$(git status --porcelain records)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add records
+            git commit -m "바닥횡보 TOP3 기록 $(TZ=Asia/Seoul date +%F)"
+            git pull --rebase -q origin "${GITHUB_REF_NAME}" && git push -q origin "HEAD:${GITHUB_REF_NAME}"
+          fi

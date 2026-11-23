@@ -20,6 +20,10 @@ on:
       start_at:
         description: "HH:MM (KST)까지 기다렸다가 조회 시작 (비우면 바로)"
         default: ""
+      late:
+        description: "15:20이 지나도 발송 (놓친 날 늦게 보내기)"
+        type: boolean
+        default: false
 
 concurrency: rebound-top3
 
@@ -78,6 +82,7 @@ jobs:
             ARGS=""
             [ "${{ inputs.mode }}" = "close" ] && ARGS="--close"
             [ "${{ inputs.send }}" = "true" ] && ARGS="$ARGS --send"
+            [ "${{ inputs.late }}" = "true" ] && ARGS="$ARGS --late"
             [ -n "${{ inputs.start_at }}" ] && ARGS="$ARGS --start-at ${{ inputs.start_at }}"
             python rebound_top3.py $ARGS
           fi

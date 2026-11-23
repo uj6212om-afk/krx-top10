@@ -387,6 +387,7 @@ def main():
     ap.add_argument("--close", action="store_true", help="장마감 일봉 기준 (한국투자 API 안 씀)")
     ap.add_argument("--date", help="기준일 YYYY-MM-DD (장마감 기준 시험용)")
     ap.add_argument("--start-at", help="HH:MM (KST)까지 기다렸다가 조회 시작")
+    ap.add_argument("--late", action="store_true", help="15:20이 지나도 발송 (놓친 날 늦게 보내기, 기록 안 남김)")
     args = ap.parse_args()
     log("설정:", ", ".join(f"{a}={b}" for a, b in CFG.items()))
 
@@ -426,13 +427,19 @@ def main():
     if not rows and not CFG["SEND_EMPTY"]:
         log("해당 종목이 없어 발송하지 않습니다 (RB_SEND_EMPTY=0).")
         return
-    if intraday:
+    late = intraday and dt.datetime.now(KST).strftime("%H:%M") > "15:20"
+    if intraday and not late:
         wait_until(CFG["SEND_AT"])
-        if dt.datetime.now(KST).strftime("%H:%M") > "15:20":
-            log("15:20이 지나 발송하지 않습니다.")
-            sys.exit(2)
+        late = dt.datetime.now(KST).strftime("%H:%M") > "15:20"
+    if late and not args.late:
+        log("15:20이 지나 발송하지 않습니다. (늦게라도 보내려면 --late)")
+        sys.exit(2)
+    if late:
+        when = "장 마감 후 가격" if dt.datetime.now(KST).strftime("%H:%M") >= "15:30" else "15:20 이후 가격"
+        msg = msg.replace("\n\n※ 탐색용", f"\n\n※ 정시 발송 누락분, {when} 기준 늦은 발송\n※ 탐색용")
+        print("\n===== 늦은 발송 문자 =====\n" + msg + "\n====================")
     k.send_sms(msg, day, args.force, TAG, subject="바닥횡보 급등 TOP3")
-    if rows and intraday:
+    if rows and intraday and not late:  # 늦은 발송은 15:10 성적 기록에 넣지 않음
         record(rows, day)
 
 

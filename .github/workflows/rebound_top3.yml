@@ -1,8 +1,6 @@
 name: 바닥횡보 급등 TOP3 문자
 
 on:
-  push:
-    branches: [rebound-verify]   # TEMP
   schedule:
     - cron: "30 5 * * 1-5"   # 평일 14:30 KST 시작 → 15:05 현재가 조회, 15:10 발송
   workflow_dispatch:
@@ -54,6 +52,10 @@ jobs:
           SOLAPI_TO: ${{ secrets.SOLAPI_TO }}
           # 선정 기준 기본값은 rebound_top3.py 의 CFG. 바꾸려면 저장소 Variables에 RB_... 등록
           RB_DROP_MIN: ${{ vars.RB_DROP_MIN }}
+          RB_DROP_MAX: ${{ vars.RB_DROP_MAX }}
+          RB_RISE_MAX: ${{ vars.RB_RISE_MAX }}
+          RB_MIN_VALUE: ${{ vars.RB_MIN_VALUE }}
+          RB_SUSPEND_DAYS: ${{ vars.RB_SUSPEND_DAYS }}
           RB_BOX_MIN_DAYS: ${{ vars.RB_BOX_MIN_DAYS }}
           RB_BOX_RANGE: ${{ vars.RB_BOX_RANGE }}
           RB_VOL_MULT: ${{ vars.RB_VOL_MULT }}

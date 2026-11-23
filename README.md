@@ -48,7 +48,7 @@ python krx_top10.py --send     # 실제 발송
 1. GitHub에 비공개 저장소를 만들고 이 폴더 내용을 올립니다(`.github/workflows/krx_top10.yml` 포함).
 2. 저장소 Settings → Secrets and variables → Actions → New repository secret 에서 위 5개를 등록합니다.
 3. Actions 탭 → "KRX TOP10 문자" → Run workflow 로 미리보기를 먼저 돌려 봅니다(send 체크 해제).
-4. 이후 평일 14:30(한국시간)에 시작해 15:02에 현재가를 조회하고, 15:10 전후로 문자를 보냅니다. 15:20이 넘으면 보내지 않습니다.
+4. 이후 평일 14:05·14:25·14:43(한국시간)에 예약 실행이 걸려 있고(GitHub 예약이 가끔 빠지는 것 대비, 하루 한 번만 발송), 15:02에 현재가를 조회하고, 15:10 전후로 문자를 보냅니다. 15:20이 넘으면 보내지 않습니다.
 
 ### 방법 2. 기존 서버(/opt/krx-top10) cron
 `.env`에 위 값을 넣고 아래 한 줄로 기존 cron 항목을 바꿉니다(서버 시간이 UTC 기준).

@@ -313,6 +313,52 @@ def build_message(rows, latest, intraday=False):
     return "\n".join(lines)
 
 
+class VultrTunnel:
+    """솔라피는 허용 IP(Vultr 서버)에서 온 요청만 받는다. GitHub 실행 서버는 IP가 매번 바뀌므로
+    VULTR_HOST 가 설정돼 있으면 Vultr로 SSH SOCKS 터널을 열어 솔라피 요청만 그쪽으로 보낸다."""
+
+    def __init__(self):
+        self.proc = None
+
+    def __enter__(self):
+        host = os.getenv("VULTR_HOST", "").strip()
+        if not host:
+            return self
+        import socket
+        import subprocess
+        key = os.getenv("VULTR_SSH_KEY_FILE", str(Path.home() / ".ssh" / "vultr_key"))
+        port = int(os.getenv("VULTR_SOCKS_PORT", "1080"))
+        self.proc = subprocess.Popen(
+            ["ssh", "-N", "-D", f"127.0.0.1:{port}", "-i", key, "-o", "BatchMode=yes",
+             "-o", "StrictHostKeyChecking=accept-new", "-o", "ExitOnForwardFailure=yes",
+             "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=15",
+             f"{os.getenv('VULTR_USER', 'root').strip()}@{host}"],
+            stderr=subprocess.PIPE, text=True)
+        for _ in range(60):  # 최대 30초
+            if self.proc.poll() is not None:
+                raise RuntimeError(f"Vultr 터널 실패: {(self.proc.stderr.read() or '').strip()[:300]}")
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                break
+            except OSError:
+                time.sleep(0.5)
+        else:
+            raise RuntimeError("Vultr 터널이 30초 안에 열리지 않음")
+        import httpx
+        orig = httpx.HTTPTransport
+        proxy = f"socks5://127.0.0.1:{port}"
+        httpx.HTTPTransport = lambda *a, **kw: orig(*a, **{"proxy": proxy, **kw})  # 솔라피 SDK가 쓰는 전송
+        self._restore = (httpx, orig)
+        log("솔라피 요청을 Vultr 경유로 보냄")
+        return self
+
+    def __exit__(self, *exc):
+        if self.proc:
+            httpx, orig = self._restore
+            httpx.HTTPTransport = orig
+            self.proc.terminate()
+
+
 def send_sms(text, latest, force=False, tag="TOP10", subject="KRX TOP10"):
     SENT.mkdir(parents=True, exist_ok=True)
     record = SENT / f"{tag}_{latest:%Y%m%d}.txt"
@@ -328,10 +374,11 @@ def send_sms(text, latest, force=False, tag="TOP10", subject="KRX TOP10"):
     service = SolapiMessageService(api_key=os.environ["SOLAPI_API_KEY"],
                                    api_secret=os.environ["SOLAPI_API_SECRET"])
     ids = []
-    for to in os.environ["SOLAPI_TO"].split(","):  # 여러 번호는 쉼표로
-        res = service.send(RequestMessage(from_=os.environ["SOLAPI_FROM"].replace("-", ""),
-                                          to=to.strip().replace("-", ""), text=text, subject=subject))
-        ids.append(str(res.group_info.group_id))
+    with VultrTunnel():
+        for to in os.environ["SOLAPI_TO"].split(","):  # 여러 번호는 쉼표로
+            res = service.send(RequestMessage(from_=os.environ["SOLAPI_FROM"].replace("-", ""),
+                                              to=to.strip().replace("-", ""), text=text, subject=subject))
+            ids.append(str(res.group_info.group_id))
     record.write_text("\n".join(ids), encoding="utf-8")
     log("문자 발송 완료:", ", ".join(ids))
 

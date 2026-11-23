@@ -313,7 +313,7 @@ def build_message(rows, latest, intraday=False):
     return "\n".join(lines)
 
 
-def send_sms(text, latest, force=False, tag="TOP10"):
+def send_sms(text, latest, force=False, tag="TOP10", subject="KRX TOP10"):
     SENT.mkdir(parents=True, exist_ok=True)
     record = SENT / f"{tag}_{latest:%Y%m%d}.txt"
     if record.exists() and not force:
@@ -330,7 +330,7 @@ def send_sms(text, latest, force=False, tag="TOP10"):
     ids = []
     for to in os.environ["SOLAPI_TO"].split(","):  # 여러 번호는 쉼표로
         res = service.send(RequestMessage(from_=os.environ["SOLAPI_FROM"].replace("-", ""),
-                                          to=to.strip().replace("-", ""), text=text, subject="KRX TOP10"))
+                                          to=to.strip().replace("-", ""), text=text, subject=subject))
         ids.append(str(res.group_info.group_id))
     record.write_text("\n".join(ids), encoding="utf-8")
     log("문자 발송 완료:", ", ".join(ids))
@@ -451,7 +451,8 @@ class Kis:
                 vol = num(o.get("acml_vol")) or 0
                 if code and price and price > 0:
                     val = num(o.get("acml_tr_pbmn")) or price * vol
-                    out[code] = dict(price=price, vol=vol, val=val)
+                    out[code] = dict(price=price, vol=vol, val=val, high=num(o.get("inter2_hgpr")),
+                                     low=num(o.get("inter2_lwpr")), open=num(o.get("inter2_oprc")))
         log(f"멀티 시세 {len(out)}/{len(codes)}종목, {time.monotonic() - t0:.0f}초, "
             f"실패 묶음 {len(fails)}, 속도제한 {self.throttled}")
         return out

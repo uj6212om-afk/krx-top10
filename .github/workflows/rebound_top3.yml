@@ -2,7 +2,10 @@ name: 바닥횡보 급등 TOP3 문자
 
 on:
   schedule:
-    - cron: "30 5 * * 1-5"   # 평일 14:30 KST 시작 → 15:05 현재가 조회, 15:10 발송
+    # 평일 14:47 KST 시작 → 15:05 현재가 조회, 15:10 발송. GitHub 정기 실행은 늦거나 빠질 수 있어
+    # 정각·30분을 피하고, 15:03에 별도 예약 작업이 workflow_dispatch(send, start_at=15:05)로도 실행한다.
+    # 두 번 돌아도 같은 날짜는 한 번만 보낸다 (sent_records).
+    - cron: "47 5 * * 1-5"
   workflow_dispatch:
     inputs:
       mode:
@@ -14,6 +17,9 @@ on:
         description: "체크하면 실제 문자 발송, 해제하면 미리보기만"
         type: boolean
         default: false
+      start_at:
+        description: "HH:MM (KST)까지 기다렸다가 조회 시작 (비우면 바로)"
+        default: ""
 
 concurrency: rebound-top3
 
@@ -72,6 +78,7 @@ jobs:
             ARGS=""
             [ "${{ inputs.mode }}" = "close" ] && ARGS="--close"
             [ "${{ inputs.send }}" = "true" ] && ARGS="$ARGS --send"
+            [ -n "${{ inputs.start_at }}" ] && ARGS="$ARGS --start-at ${{ inputs.start_at }}"
             python rebound_top3.py $ARGS
           fi
       - name: 추천 기록 저장

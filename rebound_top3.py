@@ -404,6 +404,12 @@ def main():
             today, intraday = k.previous_session(now.date()), False
             log(f"휴장일이라 직전 거래일 {today} 장마감 기준으로 미리보기합니다.")
     if args.start_at:
+        # GitHub 예약이 몇 시간씩 늦게 시작되는 경우가 있어, 13:00~15:15 밖이면 아무것도 하지 않는다.
+        # (늦게라도 보내려는 --late 실행은 그대로 진행)
+        hm = dt.datetime.now(KST).strftime("%H:%M")
+        if not args.late and not ("13:00" <= hm <= "15:15"):
+            log(f"{hm}에 늦게 시작돼 건너뜁니다. (늦게라도 보내려면 --late)")
+            return
         wait_until(args.start_at)
 
     rows, status, day, prices = scan(today, intraday, args.offline)

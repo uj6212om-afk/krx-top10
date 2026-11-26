@@ -161,7 +161,8 @@ def strat_vol_breakout(k=0.5, ma_filter=5, min_cap=1e12):
         o1 = s.rs[t + 1]["op"] / buy - 1
         if abs(o1) > 0.35:
             return None
-        return dict(o1=o1, r1=s.cl[t + 1] / buy - 1, r5=s.cl[t + 5] / buy - 1)
+        # 하루 5종목 고를 때 '전일' 거래대금 사용 (당일 거래대금은 장중 매수 시점엔 모름 → 미래 참조)
+        return dict(o1=o1, r1=s.cl[t + 1] / buy - 1, r5=s.cl[t + 5] / buy - 1, sel=y["val"])
     return f
 
 
@@ -201,6 +202,27 @@ def strat_limit_up():
         if r["fluc"] < 29.5 or r["val"] < 1e9:
             return None
         return fwd(s, t)
+    return f
+
+
+def strat_near_limit(lo=20, hi=29.5):
+    """상한가 '근처'(+20~29.5%)로 끝난 종목 — 상한가 잠기지 않아 실제로 종가에 살 수 있었던 쪽."""
+    def f(s, t):
+        r = s.rs[t]
+        if not (lo <= r["fluc"] < hi) or r["val"] < 1e9:
+            return None
+        return fwd(s, t)
+    return f
+
+
+def strat_vol_breakout_same_day_bias(k=0.5, min_cap=1e12):
+    """일부러 틀린 버전: 하루 5종목을 '당일 거래대금'으로 고름(장중엔 알 수 없는 값). 미래 참조 효과 시연용."""
+    base = strat_vol_breakout(k=k, ma_filter=0, min_cap=min_cap)
+    def f(s, t):
+        r = base(s, t)
+        if r:
+            r["sel"] = s.rs[t]["val"]
+        return r
     return f
 
 
@@ -308,8 +330,10 @@ STRATS = [
     ("[공개] '승률80%' 이평 정배열 골든크로스", strat_win80_ma(), "r5"),
     ("종가베팅(5~20%,300억,고가근접,정배열,20일신고가)", strat_closing_bet(), "o1"),
     ("상한가 종가매수→다음날 시가", strat_limit_up(), "o1"),
+    ("상한가 근처(+20~29.5%) 종가매수→다음날 시가", strat_near_limit(), "o1"),
     ("변동성돌파 k0.5 +5일선 (대형주)", strat_vol_breakout(), "o1"),
     ("변동성돌파 k0.5 이평필터 없음 (대형주)", strat_vol_breakout(ma_filter=0), "o1"),
+    ("(틀린 시험 예시) 변동성돌파, 당일 거래대금으로 5종목 선택", strat_vol_breakout_same_day_bias(), "o1"),
     ("신고가돌파(120일,거래량2배)", strat_new_high(), "r5"),
     ("눌림목(장대양봉 후 거래량 30%↓)", strat_pullback(), "r5"),
     ("224일선 돌파+거래량2배", strat_ma_reclaim(), "r5"),
@@ -332,7 +356,7 @@ def evaluate(sigs, market, key, label, out, cap_per_day=None):
     for x in sigs:
         by[x["d"]].append(x)
     if cap_per_day:
-        by = {d: sorted(v, key=lambda x: -x["val"])[:cap_per_day] for d, v in by.items()}
+        by = {d: sorted(v, key=lambda x: -x.get("sel", x["val"]))[:cap_per_day] for d, v in by.items()}
     days = sorted(by)
     if len(days) < 5:
         out.append(f"  {label:10s} 표본 부족 (신호일 {len(days)}일)")

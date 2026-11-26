@@ -12,7 +12,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -26,6 +26,24 @@ jobs:
             sent_records
           key: krx-none
           restore-keys: krx-
+      - run: pip install -r requirements.txt
+      - name: 2024-01 부터 KRX 일봉 채우기 (이미 있는 날은 건너뜀)
+        env:
+          KRX_AUTH_KEY: ${{ secrets.KRX_AUTH_KEY }}
+        run: |
+          python - <<'PY'
+          import datetime as dt, krx_top10 as k
+          end = dt.datetime.now(k.KST).date()
+          k.LOOKBACK_DAYS = (end - dt.date(2024, 1, 1)).days
+          k.load_prices(end, offline=False)
+          PY
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: |
+            cache
+            sent_records
+          key: krx-full-${{ github.run_id }}
       - run: ls cache | wc -l && ls cache | sort -t_ -k2 | head -2 && ls cache | sort -t_ -k2 | tail -2
       - run: PYTHONUNBUFFERED=1 python analysis/public_strategies.py cache
       - name: 결과를 브랜치에 저장

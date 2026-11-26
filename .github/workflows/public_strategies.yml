@@ -21,7 +21,9 @@ jobs:
       # main 의 KRX 일봉 캐시를 읽기만 함 (새 데이터 받지 않음, 비밀값 사용 안 함)
       - uses: actions/cache/restore@v4
         with:
-          path: cache
+          path: |
+            cache
+            sent_records
           key: krx-none
           restore-keys: krx-
       - run: ls cache | wc -l && ls cache | sort -t_ -k2 | head -2 && ls cache | sort -t_ -k2 | tail -2

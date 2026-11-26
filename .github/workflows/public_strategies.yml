@@ -1,0 +1,37 @@
+name: 공개 검색식 과거 시험
+
+on:
+  push:
+    branches: [claude/project-thread-8zcttr]
+    paths: [analysis/public_strategies.py, .github/workflows/public_strategies.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # main 의 KRX 일봉 캐시를 읽기만 함 (새 데이터 받지 않음, 비밀값 사용 안 함)
+      - uses: actions/cache/restore@v4
+        with:
+          path: cache
+          key: krx-none
+          restore-keys: krx-
+      - run: ls cache | wc -l && ls cache | sort -t_ -k2 | head -2 && ls cache | sort -t_ -k2 | tail -2
+      - run: PYTHONUNBUFFERED=1 python analysis/public_strategies.py cache
+      - name: 결과를 브랜치에 저장
+        run: |
+          mkdir -p analysis/results
+          cp results/public_strategies.txt analysis/results/public_strategies.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898+github-actions[bot]@users.noreply.github.com"
+          git add analysis/results/public_strategies.txt
+          git commit -m "공개 검색식 과거 시험 결과" || exit 0
+          git push

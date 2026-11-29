@@ -1,0 +1,342 @@
+# -*- coding: utf-8 -*-
+"""바닥 다지기 후 첫 장대양봉 TOP5 (사용자 예시 차트에서 배운 패턴).
+
+예시: 현대무벡스·쏠리드 2026-11-27, 올릭스 2026-11-26 (올릭스 11-27은 '두 번째' 양봉이라 제외).
+예시 목록은 records/firstcandle_examples.csv 에 쌓고, `--learn` 으로 예시들의 특징값을 보고 기준을 맞춘다.
+
+선정 기준 (모두 만족, 괄호는 설정 이름 FC_...)
+  1. 시가총액 1,000억 이상 (MIN_CAP), 오늘 거래대금 100억 이상 (MIN_VALUE)
+  2. 하락: 최근 60거래일 고점에서 바닥까지 20% 이상 하락 (DROP_DAYS, DROP_MIN)
+  3. 바닥 다지기: 바닥 이후 5거래일 이상 지났고(BASE_MIN_DAYS), 그동안 종가 폭 25% 이내(BASE_RANGE),
+     오늘 저가가 바닥을 깨지 않음
+  4. 첫 장대양봉: 오늘 10% 이상 상승(RISE_MIN~RISE_MAX), 오늘 종가가 바닥 이후 최고 종가를 넘음,
+     최근 5거래일 안에 8% 이상 오른 날이 없음 (FIRST_DAYS, FIRST_RISE)
+  5. 단기 이평 돌파: 오늘 종가가 5·10·20일선 모두 위, 어제 종가는 그중 하나 이상 아래 (BREAK_MAS)
+  6. 거래대금 폭증: 오늘 거래대금이 직전 20일 평균의 2.5배 이상 (VAL_AVG_DAYS, VAL_MULT)
+  7. 고가 대비 밀림 3% 이하 (PULLBACK_MAX)
+  + 신고가 TOP5와 같은 제외 종목, 관리·경고·정지 제외
+점수(100): 거래대금 배수 30 · 바닥 기간 20 · 수급(최근 20일 외국인·기관 순매수일) 20 · 업종 동반 15 · 밀림 15
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import datetime as dt
+import os
+import sys
+from collections import Counter
+
+import krx_top10 as k
+import newhigh_top5 as nh
+import rebound_top3 as rb
+from krx_top10 import KST, log, num
+
+
+def _env(name, default):
+    v = os.getenv(name, "").strip()
+    return type(default)(v) if v else default
+
+
+CFG = dict(
+    MIN_CAP=_env("FC_MIN_CAP", 1000.0),          # 억 원
+    MIN_VALUE=_env("FC_MIN_VALUE", 100.0),       # 오늘 거래대금 (억 원)
+    DROP_DAYS=_env("FC_DROP_DAYS", 60),          # 고점을 찾는 기간 (거래일)
+    DROP_MIN=_env("FC_DROP_MIN", 20.0),          # 고점 → 바닥 최소 하락폭 %
+    BASE_MIN_DAYS=_env("FC_BASE_MIN_DAYS", 5),   # 바닥 이후 최소 경과일
+    BASE_RANGE=_env("FC_BASE_RANGE", 25.0),      # 바닥 이후 종가 최고/최저 폭 %
+    RISE_MIN=_env("FC_RISE_MIN", 10.0),
+    RISE_MAX=_env("FC_RISE_MAX", 30.0),
+    FIRST_DAYS=_env("FC_FIRST_DAYS", 5),         # 이 기간 안에
+    FIRST_RISE=_env("FC_FIRST_RISE", 8.0),       # 이만큼 오른 날이 있으면 '첫 양봉' 아님
+    BREAK_MAS=_env("FC_BREAK_MAS", "5,10,20"),
+    VAL_AVG_DAYS=_env("FC_VAL_AVG_DAYS", 20),
+    VAL_MULT=_env("FC_VAL_MULT", 2.5),
+    PULLBACK_MAX=_env("FC_PULLBACK_MAX", 3.0),
+    FLOW_DAYS=_env("FC_FLOW_DAYS", 20),
+    FLOW_MIN=_env("FC_FLOW_MIN", 0),             # 0이면 수급은 점수에만 반영
+    PEER_RISE=_env("FC_PEER_RISE", 3.0),
+    TOP_N=_env("FC_TOP_N", 5),
+    SEND_AT=_env("FC_SEND_AT", "15:10"),
+    SEND_EMPTY=_env("FC_SEND_EMPTY", 1),
+)
+BREAK = [int(x) for x in CFG["BREAK_MAS"].split(",")]
+TAG = "FIRSTCANDLE"
+EXAMPLES = k.ROOT / "records" / "firstcandle_examples.csv"
+
+
+# ───────────── 특징값 (기준과 무관하게 계산 → 학습·진단에 같이 씀) ─────────────
+def features(bars, t, cfg=CFG):
+    if t < max(max(BREAK), cfg["VAL_AVG_DAYS"], cfg["DROP_DAYS"] // 2) + 1:
+        return None
+    today, prev = bars[t], bars[t - 1]
+    price = today["close"]
+    closes = [b["close"] for b in bars[:t + 1]]
+    hist = bars[max(0, t - cfg["DROP_DAYS"]):t]
+    p = max(range(len(hist)), key=lambda i: hist[i]["high"])
+    after = hist[p:]
+    lo = p + min(range(len(after)), key=lambda i: after[i]["low"])
+    base = hist[lo:]
+    base_closes = [b["close"] for b in base]
+    vals = [b["val"] for b in bars[t - cfg["VAL_AVG_DAYS"]:t]]
+    avg_val = sum(vals) / len(vals) if vals else 0
+    ma = {n: sum(closes[-n:]) / n for n in BREAK}
+    pma = {n: sum(closes[-n - 1:-1]) / n for n in BREAK}
+    recent = [(bars[i]["close"] / bars[i - 1]["close"] - 1) * 100 for i in range(max(1, t - cfg["FIRST_DAYS"]), t)]
+    high = max(today["high"] or price, price)
+    return dict(
+        name=today["name"] or prev["name"], price=price,
+        cap=(prev["cap"] or today["cap"]) * price / prev["close"], value=today["val"],
+        rise=round((price / prev["close"] - 1) * 100, 1),
+        pullback=round((1 - price / high) * 100, 2),
+        drop=round((1 - hist[lo]["low"] / hist[p]["high"]) * 100, 1),
+        peak_date=hist[p]["d"], bottom_date=hist[lo]["d"], bottom=hist[lo]["low"],
+        base_days=len(base), base_range=round((max(base_closes) / min(base_closes) - 1) * 100, 1),
+        over_base=round((price / max(base_closes) - 1) * 100, 1),
+        broke_low=bool(today["low"] and today["low"] < hist[lo]["low"]),
+        recent_max_rise=round(max(recent), 1) if recent else 0.0,
+        above_mas=all(price > ma[n] for n in BREAK),
+        prev_below=any(prev["close"] <= pma[n] for n in BREAK),
+        ma_gap=round((price / max(ma.values()) - 1) * 100, 1),
+        val_ratio=round(today["val"] / avg_val, 1) if avg_val else 0.0,
+    )
+
+
+def failures(f, cfg=CFG):
+    """기준에 걸린 항목 목록 (빈 목록이면 통과)."""
+    out = []
+    if f["cap"] < cfg["MIN_CAP"] * 1e8:
+        out.append(f"시총{f['cap'] / 1e8:,.0f}억")
+    if f["value"] < cfg["MIN_VALUE"] * 1e8:
+        out.append(f"대금{f['value'] / 1e8:,.0f}억")
+    if f["drop"] < cfg["DROP_MIN"]:
+        out.append(f"하락{f['drop']:.0f}%")
+    if f["base_days"] < cfg["BASE_MIN_DAYS"]:
+        out.append(f"바닥{f['base_days']}일")
+    if f["base_range"] > cfg["BASE_RANGE"]:
+        out.append(f"바닥폭{f['base_range']:.0f}%")
+    if f["broke_low"]:
+        out.append("바닥이탈")
+    if not cfg["RISE_MIN"] <= f["rise"] <= cfg["RISE_MAX"]:
+        out.append(f"상승{f['rise']:+.1f}%")
+    if f["over_base"] <= 0:
+        out.append(f"바닥구간고점미돌파{f['over_base']:+.1f}%")
+    if f["recent_max_rise"] >= cfg["FIRST_RISE"]:
+        out.append(f"첫양봉아님(최근{f['recent_max_rise']:+.1f}%)")
+    if not f["above_mas"]:
+        out.append("이평아래")
+    if not f["prev_below"]:
+        out.append("어제이미이평위")
+    if f["val_ratio"] < cfg["VAL_MULT"]:
+        out.append(f"대금배수{f['val_ratio']:.1f}")
+    if f["pullback"] > cfg["PULLBACK_MAX"]:
+        out.append(f"밀림{f['pullback']:.1f}%")
+    return out
+
+
+def score(x, cfg=CFG):
+    s = 30 * min(1, max(0, (x["val_ratio"] - cfg["VAL_MULT"]) / 5))      # 2.5배 0 … 7.5배 이상 30
+    s += 20 * min(1, x["base_days"] / 20)                                 # 바닥 20일 이상 만점
+    s += 20 * min(1, max(0, x["fdays"] + x["idays"]) / 20)
+    s += 15 * min(1, x["peers"] / 3)
+    s += 15 * max(0, 1 - x["pullback"] / cfg["PULLBACK_MAX"]) if cfg["PULLBACK_MAX"] > 0 else 15
+    return round(s, 1)
+
+
+# ───────────── 선정 ─────────────
+def scan(today, intraday, prices, codes, base_day, kis, sectors, show=False):
+    if intraday:
+        quotes = kis.multi_price(codes)
+        if len(quotes) < len(codes) * 0.9:
+            raise RuntimeError(f"현재가 조회 실패가 많음 ({len(quotes)}/{len(codes)})")
+        for c, q in quotes.items():
+            y = prices[c][base_day]
+            prices[c][today] = {**y, "TDD_CLSPRC": q["price"], "ACC_TRDVOL": q["vol"], "ACC_TRDVAL": q["val"],
+                                "TDD_HGPRC": q.get("high") or q["price"], "TDD_LWPRC": q.get("low") or q["price"],
+                                "TDD_OPNPRC": q.get("open") or q["price"]}
+    day = today if intraday else base_day
+    rises, cands, diag, why = {}, [], [], Counter()
+    for c in codes:
+        if day not in prices[c]:
+            continue
+        bars = rb.bars_of(prices[c], day)
+        if len(bars) < 2:
+            continue
+        rises[c] = (bars[-1]["close"] / bars[-2]["close"] - 1) * 100
+        f = features(bars, len(bars) - 1)
+        if not f:
+            why["상장기간 부족"] += 1
+            continue
+        fails = failures(f)
+        for x in fails:
+            why[x.rstrip("0123456789.,%억일+-()").split("(")[0]] += 1
+        if CFG["RISE_MIN"] <= f["rise"] <= CFG["RISE_MAX"]:
+            diag.append((c, f, fails))
+        if not fails:
+            cands.append({**f, "code": c})
+    log("걸린 조건(중복 포함):", ", ".join(f"{a} {b}" for a, b in why.most_common()))
+    if show:
+        diag.sort(key=lambda x: (len(x[2]), -x[1]["rise"]))
+        print(f"\n===== 진단: {day} 상승률 {CFG['RISE_MIN']:.0f}% 이상 {len(diag)}종목 (걸린 조건 적은 순) =====")
+        for c, f, fails in diag[:60]:
+            print(f"{f['name']}({c}) {f['rise']:+.1f}% 대금{f['value'] / 1e8:,.0f}억 대금배수{f['val_ratio']} "
+                  f"하락{f['drop']:.0f}% 바닥{f['base_days']}일 폭{f['base_range']:.0f}% | "
+                  + (", ".join(fails) or "모두 통과"))
+        print("====================")
+    log(f"가격 조건 통과 {len(cands)}종목: " + ", ".join(x["name"] for x in cands))
+    rows = []
+    for x in cands:
+        fd = None
+        if kis:
+            q = kis.status(x["code"])
+            if q and k.bad_status(q, False):
+                log(f"  관리·경고·정지로 제외: {x['name']}")
+                continue
+            fd = nh.flow_days(kis, x["code"], day if intraday else day + dt.timedelta(days=1), CFG)
+        x["fdays"], x["idays"] = fd if fd else (-1, -1)
+        if kis and CFG["FLOW_MIN"] and (not fd or max(fd) < CFG["FLOW_MIN"]):
+            log(f"  수급 부족으로 제외: {x['name']}")
+            continue
+        x["sector"], x["peers"], x["sector_avg"] = nh.sector_peers(x["code"], sectors, rises, CFG)
+        x["score"] = score(x)
+        rows.append(x)
+    rows.sort(key=lambda x: (-x["score"], -x["cap"], x["code"]))
+    return rows[:CFG["TOP_N"]], f"가격 조건 통과 {len(cands)} → 상태 통과 {len(rows)}", day
+
+
+def build_message(rows, day, intraday):
+    when = f"{day:%m/%d} {dt.datetime.now(KST):%H:%M} 장중" if intraday else f"{day:%m/%d} 장마감"
+    lines = [f"[바닥 첫 양봉 TOP{CFG['TOP_N']}] {when}"]
+    if not rows:
+        lines += ["", "오늘은 조건에 맞는 종목이 없습니다."]
+    for j, x in enumerate(rows, 1):
+        flow = f"외{x['fdays']}·기{x['idays']}일" if x["fdays"] >= 0 else "수급?"
+        lines += ["", f"{j}. {x['name']} {x['score']:.0f}점",
+                  f"  {x['price']:,.0f}원 {x['rise']:+.1f}% 고가대비-{x['pullback']:.1f}%",
+                  f"  대금{x['value'] / 1e8:,.0f}억({x['val_ratio']:.1f}배) {flow}",
+                  f"  고점-{x['drop']:.0f}% 후 {x['base_days']}일 바닥 / {x['sector'] or '업종?'} 동반{x['peers']}"]
+    lines += ["", "※ 탐색용, 투자 판단은 본인 책임"]
+    return "\n".join(lines)
+
+
+# ───────────── 예시로 배우기 ─────────────
+def load_examples():
+    if not EXAMPLES.is_file():
+        return []
+    with EXAMPLES.open(encoding="utf-8-sig", newline="") as f:
+        return [r for r in csv.DictReader(f) if (r.get("code") or "").strip()]
+
+
+def learn(days_back=60):
+    """예시들의 특징값과 현재 기준 통과 여부, 기준 제안, 최근 기간 신호 수를 보여 준다."""
+    ex = load_examples()
+    if not ex:
+        raise RuntimeError(f"예시 파일이 없습니다: {EXAMPLES}")
+    last = max(dt.date.fromisoformat(r["date"]) for r in ex)
+    end = k.previous_session(dt.datetime.now(KST).date())
+    prices, latest = k.load_prices(max(end, last), False)
+    good, bad = [], []
+    print("\n===== 예시 특징값 =====")
+    for r in ex:
+        code, d = r["code"].strip().zfill(6), dt.date.fromisoformat(r["date"])
+        bars = rb.bars_of(prices.get(code, {}), d)
+        if not bars or bars[-1]["d"] != d:
+            print(f"{r.get('name', code)} {d}: 일봉 없음")
+            continue
+        f = features(bars, len(bars) - 1)
+        fails = failures(f)
+        want = (r.get("label") or "good").strip() != "bad"
+        (good if want else bad).append(f)
+        print(f"[{'추천' if want else '제외'}] {f['name']} {d} 상승{f['rise']:+.1f}% 대금배수{f['val_ratio']} "
+              f"하락{f['drop']}% 바닥{f['base_days']}일 폭{f['base_range']}% 최근최대{f['recent_max_rise']:+.1f}% "
+              f"이평위{f['ma_gap']:+.1f}% 밀림{f['pullback']}% → "
+              + ("통과" if not fails else "걸림: " + ", ".join(fails))
+              + ("  ← 기대와 다름" if bool(fails) == want else ""))
+    if good:
+        print("\n추천 예시를 모두 통과시키는 가장 엄격한 기준:")
+        print(f"  FC_VAL_MULT ≤ {min(f['val_ratio'] for f in good)}  FC_DROP_MIN ≤ {min(f['drop'] for f in good)}  "
+              f"FC_BASE_MIN_DAYS ≤ {min(f['base_days'] for f in good)}  FC_BASE_RANGE ≥ {max(f['base_range'] for f in good)}  "
+              f"FC_RISE_MIN ≤ {min(f['rise'] for f in good)}  FC_PULLBACK_MAX ≥ {max(f['pullback'] for f in good)}  "
+              f"FC_FIRST_RISE > {max(f['recent_max_rise'] for f in good)}")
+    # 최근 기간 신호 수 (기준이 너무 느슨한지 확인)
+    sessions = sorted({d for r in prices.values() for d in r if d <= latest})[-days_back:]
+    per_day = Counter()
+    hits = []
+    for c, r in prices.items():
+        last_rec = r.get(latest) or r[max(r)]
+        if k.is_excluded_section(last_rec) or not k.is_common_stock(str(last_rec.get("ISU_NM", "")), c):
+            continue
+        bars = rb.bars_of(r, latest)
+        idx = {b["d"]: i for i, b in enumerate(bars)}
+        for d in sessions:
+            if d in idx and (f := features(bars, idx[d])) and not failures(f):
+                per_day[d] += 1
+                hits.append((d, f["name"], f["rise"], f["val_ratio"]))
+    n = len(sessions)
+    print(f"\n최근 {n}거래일 신호: 총 {sum(per_day.values())}건, 신호 있는 날 {len(per_day)}일 "
+          f"(하루 평균 {sum(per_day.values()) / n:.1f}건)")
+    for d, name, rise, vr in sorted(hits)[-30:]:
+        print(f"  {d} {name} {rise:+.1f}% 대금{vr}배")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--send", action="store_true")
+    ap.add_argument("--force", action="store_true")
+    ap.add_argument("--close", action="store_true", help="장마감 일봉 기준")
+    ap.add_argument("--date", help="기준일 YYYY-MM-DD (장마감 기준)")
+    ap.add_argument("--start-at", help="HH:MM (KST)에 현재가 조회 시작")
+    ap.add_argument("--late", action="store_true")
+    ap.add_argument("--explain", action="store_true", help="상승 종목마다 걸린 조건 출력")
+    ap.add_argument("--learn", action="store_true", help="예시 파일로 특징값·기준 제안·최근 신호 수 출력")
+    args = ap.parse_args()
+    log("설정:", ", ".join(f"{a}={b}" for a, b in CFG.items()))
+    if args.learn:
+        return learn()
+
+    now = dt.datetime.now(KST)
+    intraday = not (args.close or args.date)
+    if args.date:
+        today = dt.date.fromisoformat(args.date)
+    else:
+        today = k.target_session(now)
+        if today is None:
+            if args.send:
+                log("오늘은 휴장일이라 종료합니다.")
+                return
+            today, intraday = k.previous_session(now.date()), False
+    if args.send and not args.force and (k.SENT / f"{TAG}_{today:%Y%m%d}.txt").exists():
+        log(f"{today} 문자는 이미 보냈습니다.")
+        return
+    prices, codes, base_day = nh.prepare(today, intraday, False)
+    kis = k.Kis()
+    sectors = nh.load_sectors()[0]
+    stop = now.replace(hour=15, minute=0, second=0, microsecond=0) if intraday else None
+    if not stop or dt.datetime.now(KST) < stop:
+        sectors = nh.refresh_sectors(kis, codes, stop)
+    if args.start_at:
+        rb.wait_until(args.start_at)
+    rows, status, day = scan(today, intraday, prices, codes, base_day, kis, sectors, args.explain)
+    log(status)
+    msg = build_message(rows, day, intraday)
+    print("\n===== 문자 내용 =====\n" + msg + "\n====================")
+    if not args.send:
+        log("미리보기만 했습니다. 실제 발송은 --send")
+        return
+    if not rows and not CFG["SEND_EMPTY"]:
+        return
+    late = intraday and dt.datetime.now(KST).strftime("%H:%M") > "15:20"
+    if intraday and not late:
+        rb.wait_until(CFG["SEND_AT"])
+        late = dt.datetime.now(KST).strftime("%H:%M") > "15:20"
+    if late and not args.late:
+        log("15:20이 지나 발송하지 않습니다.")
+        sys.exit(2)
+    k.send_sms(msg, day, args.force, TAG, subject="바닥 첫 양봉 TOP5")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:
+        print("실행 실패:", e, file=sys.stderr)
+        sys.exit(1)

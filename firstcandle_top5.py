@@ -2,7 +2,7 @@
 """첫 장대양봉 TOP5 (사용자 예시 차트에서 배운 패턴). 두 종류 중 하나만 통과해도 후보:
   [바닥]     긴 하락 뒤 바닥 다지기 → 첫 장대양봉 (아래 1~8)
   [추세돌파] 긴 하락으로 120일선이 아직 내려오는 중 바닥을 찍고, 거래대금이 터진 첫 반등이 전 고점을 만든 뒤
-             (3~25일 전) 20·60일선 위에서 눌렸다가 그 전 고점(60일 최고가)을 넘는 첫 장대양봉
+             (5~25일 전, 그날 거래대금 4배 이상) 20·60일선 위에서 눌렸다가 그 전 고점(60일 최고가)을 넘는 첫 장대양봉
              상승률은 7% 이상이면 됨 (예시: 파라다이스 2026-11-19, SK바이오팜 2026-11-27 전 고점 돌파)
 
 예시: 현대무벡스·쏠리드 2026-11-27, 올릭스 2026-11-26 (올릭스 11-27은 '두 번째' 양봉이라 제외).
@@ -63,9 +63,9 @@ CFG = dict(
     TREND_RISE_MIN=_env("FC_TREND_RISE_MIN", 7.0),  # trend: 최소 상승률 (예시 SK바이오팜 11/27 +7.85%)
     TREND_BASE_MIN_DAYS=_env("FC_TREND_BASE_MIN_DAYS", 3),  # trend: 눌림 저점 이후 최소 경과일 (예시 SK바이오팜 4일)
     RES_DAYS=_env("FC_RES_DAYS", 60),
-    RES_AGE_MIN=_env("FC_RES_AGE_MIN", 3),       # trend: 전 고점이 이 기간 안(최근)에 만들어졌어야 함 (오래된 고점 돌파 제외)
+    RES_AGE_MIN=_env("FC_RES_AGE_MIN", 5),       # trend: 전 고점이 이 기간 안(최근)에 만들어졌어야 함 (오래된 고점 돌파 제외)
     RES_AGE_MAX=_env("FC_RES_AGE_MAX", 25),
-    RES_SPIKE_MIN=_env("FC_RES_SPIKE_MIN", 2.5),  # trend: 전 고점을 만든 날(앞 3일 포함) 거래대금이 20일 평균의 이 배수 이상
+    RES_SPIKE_MIN=_env("FC_RES_SPIKE_MIN", 4.0),  # trend: 전 고점을 만든 날(앞 3일 포함) 거래대금이 20일 평균의 이 배수 이상
     MA120_FALLING=_env("FC_MA120_FALLING", 1),   # trend: 120일선이 아직 내려오는 중(긴 하락 뒤 바닥)            # trend: 오늘 종가가 직전 이 기간 최고가(전 고점)를 넘어야 함
     TREND_LOOK=_env("FC_TREND_LOOK", 5),         # 이평선 기울기: 오늘 값 > TREND_LOOK 거래일 전 값
     EXT_DAYS=_env("FC_EXT_DAYS", 120),           # 과열 제외: 이 기간 최저가 대비

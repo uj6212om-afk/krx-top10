@@ -31,6 +31,9 @@ on:
         description: "상승률 범위 종목마다 어느 조건에 걸렸는지 로그에 출력"
         type: boolean
         default: false
+      overrides:
+        description: "이번 실행만 기준 바꾸기, 예: NH_HIGH_DAYS=50 NH_VOL_MULT=2 (NH_ 로 시작하는 것만)"
+        default: ""
 
 concurrency: newhigh-top5
 
@@ -97,6 +100,9 @@ jobs:
           if [ "${{ github.event_name }}" = "schedule" ]; then
             python newhigh_top5.py --send --start-at 15:06
           else
+            for kv in ${{ inputs.overrides }}; do
+              case "$kv" in NH_[A-Z_]*=*) export "$kv"; echo "이번 실행 기준 변경: $kv";; *) echo "무시: $kv";; esac
+            done
             ARGS=""
             [ "${{ inputs.mode }}" = "close" ] && ARGS="--close"
             [ "${{ inputs.send }}" = "true" ] && ARGS="$ARGS --send"

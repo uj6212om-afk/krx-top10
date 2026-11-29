@@ -20,6 +20,9 @@ on:
       start_at:
         description: "HH:MM (KST)에 현재가 조회 시작 (비우면 바로)"
         default: ""
+      date:
+        description: "YYYY-MM-DD 지정 시 그날 장마감 기준 (지난 거래일 다시 보기·보내기)"
+        default: ""
       late:
         description: "15:20이 지나도 발송 (놓친 날 늦게 보내기)"
         type: boolean
@@ -95,5 +98,6 @@ jobs:
             [ "${{ inputs.send }}" = "true" ] && ARGS="$ARGS --send"
             [ "${{ inputs.late }}" = "true" ] && ARGS="$ARGS --late"
             [ -n "${{ inputs.start_at }}" ] && ARGS="$ARGS --start-at ${{ inputs.start_at }}"
+            [ -n "${{ inputs.date }}" ] && ARGS="$ARGS --date ${{ inputs.date }}"
             python newhigh_top5.py $ARGS
           fi

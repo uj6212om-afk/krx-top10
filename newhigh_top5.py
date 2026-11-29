@@ -257,12 +257,14 @@ def explain(code, bars, kis, day, cfg=CFG):
             fails.append("정배열X")
         ok, pattern, _ = high_pattern(bars[max(0, t - cfg["HIGH_DAYS"]):t], today, prev, cfg)
         if not ok:
-            hi = max(b["high"] for b in bars[max(0, t - cfg["HIGH_DAYS"]):t])
-            fails.append(f"{pattern}" + (f"(고점대비{(price / hi - 1) * 100:+.0f}%)" if pattern == "신고가 아님" else ""))
+            hb = max(bars[max(0, t - cfg["HIGH_DAYS"]):t], key=lambda b: b["high"])
+            fails.append(f"{pattern}" + (f"(고점대비{(price / hb['high'] - 1) * 100:+.0f}%, {hb['d']:%y%m%d} {hb['high']:,.0f})"
+                                         if pattern == "신고가 아님" else ""))
     fd = flow_days(kis, code, day + dt.timedelta(days=1)) if kis else None
     if fd and max(fd) < cfg["FLOW_MIN"]:
         fails.append(f"수급 외{fd[0]}기{fd[1]}")
-    return dict(name=today["name"] or prev["name"], rise=rise, fails=fails, cap=cap, val=today["val"])
+    return dict(name=today["name"] or prev["name"], rise=rise, fails=fails, cap=cap, val=today["val"],
+                bars=" ".join(f"{b['d']:%m%d}:{b['close']:,.0f}/{b['vol']:,.0f}" for b in bars[-4:]))
 
 
 def scan(today, intraday, prices, codes, base_day, kis, sectors, show=False):
@@ -301,7 +303,7 @@ def scan(today, intraday, prices, codes, base_day, kis, sectors, show=False):
         print("조건별 걸린 종목 수:", ", ".join(f"{a} {b}" for a, b in cnt.most_common()))
         for x in rows:
             print(f"{x['name']} {x['rise']:+.1f}% 시총{x['cap'] / 1e8:,.0f}억 대금{x['val'] / 1e8:,.0f}억 | "
-                  + (", ".join(x["fails"]) or "모두 통과"))
+                  + (", ".join(x["fails"]) or "모두 통과") + f" | {x['bars']}")
         print("====================")
     log(f"가격·거래량·신고가·정배열 통과 {len(cands)}종목: " + ", ".join(x["name"] for x in cands))
 

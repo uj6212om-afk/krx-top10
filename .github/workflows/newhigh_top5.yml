@@ -1,0 +1,99 @@
+name: 신고가 돌파 TOP5 문자
+
+on:
+  schedule:
+    # 평일 14:41 KST 시작 → 일봉·업종표 준비 → 15:06 현재가 조회 → 15:10 발송.
+    # (TOP10은 15:02, 바닥횡보 TOP3는 15:05에 한국투자 API를 쓰므로 15:06에 조회)
+    # GitHub 정기 실행은 늦거나 빠질 수 있다. 같은 날짜는 한 번만 보낸다 (sent_records).
+    - cron: "41 5 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "intraday = 지금 장중 가격 기준, close = 직전 장마감 기준"
+        type: choice
+        options: [intraday, close]
+        default: intraday
+      send:
+        description: "체크하면 실제 문자 발송, 해제하면 미리보기만"
+        type: boolean
+        default: false
+      start_at:
+        description: "HH:MM (KST)에 현재가 조회 시작 (비우면 바로)"
+        default: ""
+      late:
+        description: "15:20이 지나도 발송 (놓친 날 늦게 보내기)"
+        type: boolean
+        default: false
+
+concurrency: newhigh-top5
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: echo "PYTHONUNBUFFERED=1" >> $GITHUB_ENV
+      # KRX 가격 캐시는 TOP10·TOP3 쪽 캐시를 이어받고, 업종표(cache/sectors.json)도 여기에 보관
+      - uses: actions/cache@v4
+        with:
+          path: |
+            cache
+            sent_records
+          key: newhigh-${{ github.run_id }}
+          restore-keys: |
+            newhigh-
+            krx-
+            rebound-
+      - name: Vultr 접속 키 준비 (솔라피 허용 IP 경유)
+        env:
+          VULTR_SSH_KEY: ${{ secrets.VULTR_SSH_KEY }}
+        run: |
+          if [ -n "$VULTR_SSH_KEY" ]; then
+            mkdir -p ~/.ssh && printf '%s\n' "$VULTR_SSH_KEY" > ~/.ssh/vultr_key && chmod 600 ~/.ssh/vultr_key
+          else
+            echo "::warning::VULTR_SSH_KEY 없음 - 솔라피가 IP를 막으면 문자가 실패합니다"
+          fi
+      - name: 종목 선정 및 발송
+        env:
+          KRX_AUTH_KEY: ${{ secrets.KRX_AUTH_KEY }}
+          KIS_APP_KEY: ${{ secrets.KIS_APP_KEY }}
+          KIS_APP_SECRET: ${{ secrets.KIS_APP_SECRET }}
+          SOLAPI_API_KEY: ${{ secrets.SOLAPI_API_KEY }}
+          SOLAPI_API_SECRET: ${{ secrets.SOLAPI_API_SECRET }}
+          SOLAPI_FROM: ${{ secrets.SOLAPI_FROM }}
+          SOLAPI_TO: ${{ secrets.SOLAPI_TO }}
+          VULTR_HOST: ${{ secrets.VULTR_HOST }}
+          VULTR_USER: ${{ secrets.VULTR_USER }}
+          # 선정 기준 기본값은 newhigh_top5.py 의 CFG. 바꾸려면 저장소 Variables에 NH_... 등록
+          NH_MIN_CAP: ${{ vars.NH_MIN_CAP }}
+          NH_MIN_VALUE: ${{ vars.NH_MIN_VALUE }}
+          NH_HIGH_DAYS: ${{ vars.NH_HIGH_DAYS }}
+          NH_BOX_MIN: ${{ vars.NH_BOX_MIN }}
+          NH_BOX_MAX: ${{ vars.NH_BOX_MAX }}
+          NH_BOX_PULLBACK: ${{ vars.NH_BOX_PULLBACK }}
+          NH_UP_CANDLE: ${{ vars.NH_UP_CANDLE }}
+          NH_VOL_MULT: ${{ vars.NH_VOL_MULT }}
+          NH_RISE_MIN: ${{ vars.NH_RISE_MIN }}
+          NH_RISE_MAX: ${{ vars.NH_RISE_MAX }}
+          NH_PULLBACK_MAX: ${{ vars.NH_PULLBACK_MAX }}
+          NH_FLOW_DAYS: ${{ vars.NH_FLOW_DAYS }}
+          NH_FLOW_MIN: ${{ vars.NH_FLOW_MIN }}
+          NH_PEER_RISE: ${{ vars.NH_PEER_RISE }}
+          NH_TOP_N: ${{ vars.NH_TOP_N }}
+          NH_SEND_EMPTY: ${{ vars.NH_SEND_EMPTY }}
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            python newhigh_top5.py --send --start-at 15:06
+          else
+            ARGS=""
+            [ "${{ inputs.mode }}" = "close" ] && ARGS="--close"
+            [ "${{ inputs.send }}" = "true" ] && ARGS="$ARGS --send"
+            [ "${{ inputs.late }}" = "true" ] && ARGS="$ARGS --late"
+            [ -n "${{ inputs.start_at }}" ] && ARGS="$ARGS --start-at ${{ inputs.start_at }}"
+            python newhigh_top5.py $ARGS
+          fi

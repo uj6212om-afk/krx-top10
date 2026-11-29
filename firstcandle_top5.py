@@ -14,6 +14,8 @@
   5. 단기 이평 돌파: 오늘 종가가 5·10·20일선 모두 위 (BREAK_MAS, 어제 아래였는지는 PREV_BELOW=1일 때만)
   6. 거래대금 폭증: 오늘 거래대금이 직전 20일 평균의 2.5배 이상 (VAL_AVG_DAYS, VAL_MULT)
   7. 고가 대비 밀림 4% 이하 (PULLBACK_MAX)
+  8. 과열 제외: 120거래일 최저가 대비 80% 넘게 오른 종목, 60거래일 안에 10% 급등이 3번 이상인 종목
+     (사용자 제외 예시: 원익홀딩스 — 저점에서 3배 가까이 오른 뒤 고점 근처에서 위아래로 흔들리는 차트)
   + 신고가 TOP5와 같은 제외 종목, 관리·경고·정지 제외
 점수(100): 거래대금 배수 30 · 바닥 기간 20 · 수급(최근 20일 외국인·기관 순매수일) 20 · 업종 동반 15 · 밀림 15
 """
@@ -53,6 +55,10 @@ CFG = dict(
     TREND=_env("FC_TREND", 0),                   # 1이면 상승 추세판: TREND_MAS 이평선이 모두 오르는 중이어야 함
     TREND_MAS=_env("FC_TREND_MAS", "20,60,120"),
     TREND_LOOK=_env("FC_TREND_LOOK", 5),         # 이평선 기울기: 오늘 값 > TREND_LOOK 거래일 전 값
+    EXT_DAYS=_env("FC_EXT_DAYS", 120),           # 과열 제외: 이 기간 최저가 대비
+    EXT_MAX=_env("FC_EXT_MAX", 80.0),            # 이 % 넘게 이미 오른 종목은 제외 (사용자 제외 예시: 원익홀딩스 +130% 이상)
+    SPIKE_DAYS=_env("FC_SPIKE_DAYS", 60),        # 과열 제외: 이 기간에
+    SPIKE_MAX=_env("FC_SPIKE_MAX", 3),           # 10% 이상 급등한 날이 이만큼 이상이면 제외 (오르내림 반복)
     VAL_AVG_DAYS=_env("FC_VAL_AVG_DAYS", 20),
     VAL_MULT=_env("FC_VAL_MULT", 2.5),
     PULLBACK_MAX=_env("FC_PULLBACK_MAX", 4.0),   # 예시 올릭스 11/26 밀림 3.4%
@@ -90,7 +96,14 @@ def features(bars, t, cfg=CFG):
     high = max(today["high"] or price, price)
     lk = cfg["TREND_LOOK"]
     slopes = {n: (sum(closes[-n:]) / sum(closes[-n - lk:-lk]) - 1) * 100 for n in TREND_MAS}  # n일선 lk일 변화율 %
+    ext_win = bars[max(0, t - cfg["EXT_DAYS"]):t + 1]
+    ext_low = min(b["low"] or b["close"] for b in ext_win)
+    spikes = sum(1 for i in range(max(1, t - cfg["SPIKE_DAYS"]), t)
+                 if (bars[i]["close"] / bars[i - 1]["close"] - 1) * 100 >= 10)
+    ma120 = sum(closes[-120:]) / 120 if len(closes) >= 120 else None
     return dict(
+        ext_low=round((price / ext_low - 1) * 100, 1), spikes=spikes,
+        ma120_gap=round((price / ma120 - 1) * 100, 1) if ma120 else None,
         slopes={n: round(v, 1) for n, v in slopes.items()}, rising=sum(v > 0 for v in slopes.values()),
         name=today["name"] or prev["name"], price=price,
         cap=(prev["cap"] or today["cap"]) * price / prev["close"], value=today["val"],
@@ -138,6 +151,10 @@ def failures(f, cfg=CFG):
         out.append(f"대금배수{f['val_ratio']:.1f}")
     if f["pullback"] > cfg["PULLBACK_MAX"]:
         out.append(f"밀림{f['pullback']:.1f}%")
+    if f["ext_low"] > cfg["EXT_MAX"]:
+        out.append(f"과열(저점대비+{f['ext_low']:.0f}%)")
+    if f["spikes"] >= cfg["SPIKE_MAX"]:
+        out.append(f"급등반복({f['spikes']}회)")
     if cfg["TREND"] and f["rising"] < len(f["slopes"]):
         out.append("이평하락(" + "/".join(f"{n}일{v:+.1f}%" for n, v in f["slopes"].items() if v <= 0) + ")")
     return out
@@ -259,6 +276,7 @@ def learn(days_back=60):
         want = (r.get("label") or "good").strip() != "bad"
         (good if want else bad).append(f)
         print(f"[{'추천' if want else '제외'}] {f['name']} {d} 상승{f['rise']:+.1f}% 대금배수{f['val_ratio']} 이평기울기{f['slopes']} "
+              f"저점대비+{f['ext_low']}% 120일선{f['ma120_gap']:+}% 급등{f['spikes']}회 "
               f"하락{f['drop']}% 바닥{f['base_days']}일 폭{f['base_range']}% 최근최대{f['recent_max_rise']:+.1f}% "
               f"이평위{f['ma_gap']:+.1f}% 밀림{f['pullback']}% → "
               + ("통과" if not fails else "걸림: " + ", ".join(fails))

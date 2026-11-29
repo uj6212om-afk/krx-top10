@@ -1,5 +1,8 @@
 # -*- coding: utf-8 -*-
-"""바닥 다지기 후 첫 장대양봉 TOP5 (사용자 예시 차트에서 배운 패턴).
+"""첫 장대양봉 TOP5 (사용자 예시 차트에서 배운 패턴). 두 종류 중 하나만 통과해도 후보:
+  [바닥]     긴 하락 뒤 바닥 다지기 → 첫 장대양봉 (아래 1~8)
+  [추세돌파] 20·60일선이 오르는 중 얕은 눌림(8% 이상) 뒤, 직전 20일 최고가(저항)를 넘는 첫 장대양봉
+             상승률은 7% 이상이면 됨 (예시: 파라다이스 2026-11-19, SK바이오팜 2026-11-27 전 고점 돌파)
 
 예시: 현대무벡스·쏠리드 2026-11-27, 올릭스 2026-11-26 (올릭스 11-27은 '두 번째' 양봉이라 제외).
 예시 목록은 records/firstcandle_examples.csv 에 쌓고, `--learn` 으로 예시들의 특징값을 보고 기준을 맞춘다.
@@ -56,6 +59,7 @@ CFG = dict(
     TREND=0,                                     # 내부용: trend 판정 중일 때 1
     TREND_MAS=_env("FC_TREND_MAS", "20,60"),     # trend: 이 이평선이 모두 오르는 중
     TREND_DROP_MIN=_env("FC_TREND_DROP_MIN", 8.0),  # trend: 고점 → 바닥 최소 하락폭 (얕은 눌림)
+    TREND_RISE_MIN=_env("FC_TREND_RISE_MIN", 7.0),  # trend: 최소 상승률 (예시 SK바이오팜 11/27 +7.85%)
     RES_DAYS=_env("FC_RES_DAYS", 20),            # trend: 오늘 종가가 직전 이 기간 최고가(저항)를 넘어야 함
     TREND_LOOK=_env("FC_TREND_LOOK", 5),         # 이평선 기울기: 오늘 값 > TREND_LOOK 거래일 전 값
     EXT_DAYS=_env("FC_EXT_DAYS", 120),           # 과열 제외: 이 기간 최저가 대비
@@ -80,7 +84,7 @@ MODE_NAME = {"base": "바닥", "trend": "추세돌파"}
 
 def mode_cfg(mode, cfg=CFG):
     if mode == "trend":
-        return {**cfg, "TREND": 1, "DROP_MIN": cfg["TREND_DROP_MIN"]}
+        return {**cfg, "TREND": 1, "DROP_MIN": cfg["TREND_DROP_MIN"], "RISE_MIN": cfg["TREND_RISE_MIN"]}
     return cfg
 TAG = "FIRSTCANDLE"
 EXAMPLES = k.ROOT / "records" / "firstcandle_examples.csv"
@@ -224,7 +228,7 @@ def scan(today, intraday, prices, codes, base_day, kis, sectors, show=False):
         fails, kind = classify(f)
         for x in fails:
             why[x.rstrip("0123456789.,%억일+-()").split("(")[0]] += 1
-        if CFG["RISE_MIN"] <= f["rise"] <= CFG["RISE_MAX"]:
+        if min(CFG["RISE_MIN"], CFG["TREND_RISE_MIN"]) <= f["rise"] <= CFG["RISE_MAX"]:
             diag.append((c, f, fails))
         if not fails:
             cands.append({**f, "code": c, "kind": kind})

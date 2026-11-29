@@ -375,7 +375,6 @@ def build_message(rows, day, intraday):
         lines += ["", f"{j}. {x['name']} {x['score']:.0f}점 ({MODE_NAME[x['kind']]})",
                   f"  {x['price']:,.0f}원 {x['rise']:+.1f}% 고가대비-{x['pullback']:.1f}%",
                   f"  대금{x['value'] / 1e8:,.0f}억({x['val_ratio']:.1f}배) {flow}",
-                  f"  {x['sector'] or '업종?'} 동반{x['peers']}",
                   f"  손절 {k_round(x['stop']):,.0f} / 목표 {k_round(x['target']):,.0f} / 최대 {x['hold']}일 보유"]
     lines += ["", "※ 탐색용, 투자 판단은 본인 책임"]
     return "\n".join(lines)

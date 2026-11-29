@@ -60,8 +60,8 @@ CFG = dict(
     MAS=_env("NH_MAS", "10,20,60,120,200"),      # 7. 정배열 이평선
     PEER_RISE=_env("NH_PEER_RISE", 3.0),         # 8. 같은 업종에서 이 % 이상 오르면 '동반 상승'
     TOP_N=_env("NH_TOP_N", 5),
-    SEND_AT=_env("NH_SEND_AT", "15:10"),
-    SEND_EMPTY=_env("NH_SEND_EMPTY", 1),         # 1이면 해당 종목이 없을 때도 '없음' 문자
+    SEND_AT=_env("NH_SEND_AT", "15:11"),         # 첫 양봉 TOP5(1순위, 15:10) 다음에 발송
+    SEND_EMPTY=_env("NH_SEND_EMPTY", 0),         # 1이면 해당 종목이 없을 때도 '없음' 문자 (첫 양봉이 1순위라 기본 끔)
     SECTOR_MAX_AGE=_env("NH_SECTOR_MAX_AGE", 7),  # 업종표 새로 받는 주기 (일)
 )
 MAS = [int(x) for x in CFG["MAS"].split(",")]

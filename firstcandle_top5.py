@@ -90,6 +90,9 @@ CFG = dict(
     FLOW_DAYS=_env("FC_FLOW_DAYS", 20),
     FLOW_MIN=_env("FC_FLOW_MIN", 0),             # 0이면 수급은 점수에만 반영
     PEER_RISE=_env("FC_PEER_RISE", 3.0),
+    STOP_MAX=_env("FC_STOP_MAX", 7.0),           # 손절: 양봉 몸통 중간값, 단 매수가 대비 최대 -7%
+    R_MULT=_env("FC_R_MULT", 2.0),               # 목표: 매수가 + 손절폭 × 이 배수
+    HOLD=_env("FC_HOLD", "base:5,trend:5,box:5,recovery:5"),  # 유형별 최대 보유일 (과거 시험으로 정함)
     TOP_N=_env("FC_TOP_N", 5),
     SEND_AT=_env("FC_SEND_AT", "15:10"),
     SEND_EMPTY=_env("FC_SEND_EMPTY", 1),
@@ -97,6 +100,7 @@ CFG = dict(
 BREAK = [int(x) for x in CFG["BREAK_MAS"].split(",")]
 TREND_MAS = [int(x) for x in CFG["TREND_MAS"].split(",")]
 MODES = [m.strip() for m in CFG["MODES"].split(",") if m.strip()]
+HOLD = {a: int(b) for a, b in (x.split(":") for x in CFG["HOLD"].split(","))}
 MODE_NAME = {"base": "바닥", "trend": "추세돌파", "box": "박스돌파", "recovery": "회복돌파"}
 
 
@@ -167,7 +171,7 @@ def features(bars, t, cfg=CFG):
         ext_low=round((price / ext_low - 1) * 100, 1), spikes=spikes,
         ma120_gap=round((price / ma120 - 1) * 100, 1) if ma120 else None,
         slopes={n: round(v, 1) for n, v in slopes.items()}, rising=sum(v > 0 for v in slopes.values()),
-        name=today["name"] or prev["name"], price=price,
+        name=today["name"] or prev["name"], price=price, open=today["open"] or prev["close"],
         cap=(prev["cap"] or today["cap"]) * price / prev["close"], value=today["val"],
         rise=round((price / prev["close"] - 1) * 100, 1),
         pullback=round((1 - price / high) * 100, 2),
@@ -244,6 +248,30 @@ def failures(f, cfg=CFG):
     if cfg["TREND"] and cfg["MA120_FALLING"] and (f["ma120_slope"] is None or f["ma120_slope"] > 0):
         out.append(f"120일선상승({f['ma120_slope']}%)")
     return out
+
+
+def plan(f, cfg=CFG):
+    """(손절가, 목표가). 손절 = 오늘 양봉 몸통 중간(시가·현재가 평균), 최대 -STOP_MAX%."""
+    price = f["price"]
+    stop = max((f["open"] + price) / 2, price * (1 - cfg["STOP_MAX"] / 100))
+    stop = min(stop, price * 0.98)
+    return stop, price + cfg["R_MULT"] * (price - stop)
+
+
+def simulate(bars, t, stop, target, hold, cost=0.25):
+    """신호일 종가 매수 → 손절/목표/보유일 만기 중 먼저 오는 것. 수익률 %(비용 차감), 보유일."""
+    entry = bars[t]["close"]
+    for k_ in range(1, hold + 1):
+        if t + k_ >= len(bars):
+            return None
+        b = bars[t + k_]
+        if b["open"] <= stop:
+            return (b["open"] / entry - 1) * 100 - cost, k_
+        if b["low"] <= stop:
+            return (stop / entry - 1) * 100 - cost, k_
+        if b["high"] >= target:
+            return (max(b["open"], target) / entry - 1) * 100 - cost, k_
+    return (bars[t + hold]["close"] / entry - 1) * 100 - cost, hold
 
 
 def classify(f):
@@ -324,9 +352,17 @@ def scan(today, intraday, prices, codes, base_day, kis, sectors, show=False):
             continue
         x["sector"], x["peers"], x["sector_avg"] = nh.sector_peers(x["code"], sectors, rises, CFG)
         x["score"] = score(x)
+        x["stop"], x["target"] = plan(x)
+        x["hold"] = HOLD.get(x["kind"], 5)
         rows.append(x)
     rows.sort(key=lambda x: (-x["score"], -x["cap"], x["code"]))
     return rows[:CFG["TOP_N"]], f"가격 조건 통과 {len(cands)} → 상태 통과 {len(rows)}", day
+
+
+def k_round(p):
+    """호가 단위 근사 반올림."""
+    tick = 1 if p < 2000 else 5 if p < 5000 else 10 if p < 20000 else 50 if p < 50000 else 100 if p < 200000 else 500 if p < 500000 else 1000
+    return round(p / tick) * tick
 
 
 def build_message(rows, day, intraday):
@@ -339,8 +375,8 @@ def build_message(rows, day, intraday):
         lines += ["", f"{j}. {x['name']} {x['score']:.0f}점 ({MODE_NAME[x['kind']]})",
                   f"  {x['price']:,.0f}원 {x['rise']:+.1f}% 고가대비-{x['pullback']:.1f}%",
                   f"  대금{x['value'] / 1e8:,.0f}억({x['val_ratio']:.1f}배) {flow}",
-                  f"  고점-{x['drop']:.0f}% 후 {x['base_days']}일 바닥 / {x['sector'] or '업종?'} 동반{x['peers']}",
-                  "  이평 " + " ".join(f"{n}{'↑' if v > 0 else '↓'}" for n, v in x["slopes"].items())]
+                  f"  {x['sector'] or '업종?'} 동반{x['peers']}",
+                  f"  손절 {k_round(x['stop']):,.0f} / 목표 {k_round(x['target']):,.0f} / 최대 {x['hold']}일 보유"]
     lines += ["", "※ 탐색용, 투자 판단은 본인 책임"]
     return "\n".join(lines)
 
@@ -353,7 +389,7 @@ def load_examples():
         return [r for r in csv.DictReader(f) if (r.get("code") or "").strip()]
 
 
-def learn(days_back=60):
+def learn(days_back=60, bt_days=110):
     """예시들의 특징값과 현재 기준 통과 여부, 기준 제안, 최근 기간 신호 수를 보여 준다."""
     ex = load_examples()
     if not ex:
@@ -388,7 +424,9 @@ def learn(days_back=60):
               f"FC_RISE_MIN ≤ {min(f['rise'] for f in good)}  FC_PULLBACK_MAX ≥ {max(f['pullback'] for f in good)}  "
               f"FC_FIRST_RISE > {max(f['recent_max_rise'] for f in good)}")
     # 최근 기간 신호 수 (기준이 너무 느슨한지 확인)
-    sessions = sorted({d for r in prices.values() for d in r if d <= latest})[-days_back:]
+    all_sessions = sorted({d for r in prices.values() for d in r if d <= latest})
+    sessions = all_sessions[-days_back:]
+    bt_sessions = all_sessions[-bt_days:-1]
     per_day = Counter()
     hits = []
     for c, r in prices.items():
@@ -401,6 +439,31 @@ def learn(days_back=60):
             if d in idx and (f := features(bars, idx[d])) and not (cl := classify(f))[0]:
                 per_day[d] += 1
                 hits.append((d, f["name"], f["rise"], f["val_ratio"], f["drop"], f["slopes"], cl[1]))
+    # 과거 시험: 신호일 종가 매수, 손절·목표·보유일
+    bt = {}
+    for c, r in prices.items():
+        last_rec = r.get(latest) or r[max(r)]
+        if k.is_excluded_section(last_rec) or not k.is_common_stock(str(last_rec.get("ISU_NM", "")), c):
+            continue
+        bars = rb.bars_of(r, latest)
+        idx = {b["d"]: i for i, b in enumerate(bars)}
+        for d in bt_sessions:
+            if d in idx and (f := features(bars, idx[d])) and not (cl := classify(f))[0]:
+                bt.setdefault(cl[1], []).append((bars, idx[d], f))
+    print(f"\n===== 과거 시험 (최근 {len(bt_sessions)}거래일 신호, 신호일 종가 매수, 비용 0.25%) =====")
+    for kind, sigs in sorted(bt.items()):
+        print(f"[{MODE_NAME[kind]}] 신호 {len(sigs)}건")
+        for rm in (1.5, 2.0, 3.0):
+            cells = []
+            for hold in (1, 3, 5, 10):
+                res = []
+                for bars, t, f in sigs:
+                    st, tg = plan(f, {**CFG, "R_MULT": rm})
+                    if (o := simulate(bars, t, st, tg, hold)):
+                        res.append(o[0])
+                if res:
+                    cells.append(f"{hold}일 평균{sum(res) / len(res):+.1f}% 승률{sum(x > 0 for x in res) / len(res) * 100:.0f}%({len(res)})")
+            print(f"  목표 손절폭×{rm}: " + " | ".join(cells))
     n = len(sessions)
     print(f"\n최근 {n}거래일 신호: 총 {sum(per_day.values())}건, 신호 있는 날 {len(per_day)}일 "
           f"(하루 평균 {sum(per_day.values()) / n:.1f}건)")

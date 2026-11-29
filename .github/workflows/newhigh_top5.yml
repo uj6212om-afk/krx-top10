@@ -1,11 +1,6 @@
 name: 신고가 돌파 TOP5 문자
 
 on:
-  schedule:
-    # 평일 14:41 KST 시작 → 일봉·업종표 준비 → 15:06 현재가 조회 → 15:10 발송.
-    # (TOP10은 15:02, 바닥횡보 TOP3는 15:05에 한국투자 API를 쓰므로 15:06에 조회)
-    # GitHub 정기 실행은 늦거나 빠질 수 있다. 같은 날짜는 한 번만 보낸다 (sent_records).
-    - cron: "41 5 * * 1-5"
   workflow_dispatch:
     inputs:
       mode:
@@ -27,15 +22,19 @@ on:
         description: "15:20이 지나도 발송 (놓친 날 늦게 보내기)"
         type: boolean
         default: false
+      learn:
+        description: "예시 파일(records/firstcandle_examples.csv)로 특징값·기준 제안·최근 신호 수 보기"
+        type: boolean
+        default: false
       explain:
         description: "상승률 범위 종목마다 어느 조건에 걸렸는지 로그에 출력"
         type: boolean
         default: false
       overrides:
-        description: "이번 실행만 기준 바꾸기, 예: NH_HIGH_DAYS=50 NH_VOL_MULT=2 (NH_ 로 시작하는 것만)"
+        description: "이번 실행만 기준 바꾸기, 예: FC_VAL_MULT=2 FC_DROP_MIN=15 (FC_ 로 시작하는 것만)"
         default: ""
 
-concurrency: newhigh-top5
+concurrency: firstcandle-top5
 
 jobs:
   run:
@@ -54,8 +53,9 @@ jobs:
           path: |
             cache
             sent_records
-          key: newhigh-${{ github.run_id }}
+          key: firstcandle-${{ github.run_id }}
           restore-keys: |
+            firstcandle-
             newhigh-
             krx-
             rebound-
@@ -79,29 +79,10 @@ jobs:
           SOLAPI_TO: ${{ secrets.SOLAPI_TO }}
           VULTR_HOST: ${{ secrets.VULTR_HOST }}
           VULTR_USER: ${{ secrets.VULTR_USER }}
-          # 선정 기준 기본값은 newhigh_top5.py 의 CFG. 바꾸려면 저장소 Variables에 NH_... 등록
-          NH_MIN_CAP: ${{ vars.NH_MIN_CAP }}
-          NH_MIN_VALUE: ${{ vars.NH_MIN_VALUE }}
-          NH_HIGH_DAYS: ${{ vars.NH_HIGH_DAYS }}
-          NH_BOX_MIN: ${{ vars.NH_BOX_MIN }}
-          NH_BOX_MAX: ${{ vars.NH_BOX_MAX }}
-          NH_BOX_PULLBACK: ${{ vars.NH_BOX_PULLBACK }}
-          NH_UP_CANDLE: ${{ vars.NH_UP_CANDLE }}
-          NH_VOL_MULT: ${{ vars.NH_VOL_MULT }}
-          NH_RISE_MIN: ${{ vars.NH_RISE_MIN }}
-          NH_RISE_MAX: ${{ vars.NH_RISE_MAX }}
-          NH_PULLBACK_MAX: ${{ vars.NH_PULLBACK_MAX }}
-          NH_FLOW_DAYS: ${{ vars.NH_FLOW_DAYS }}
-          NH_FLOW_MIN: ${{ vars.NH_FLOW_MIN }}
-          NH_PEER_RISE: ${{ vars.NH_PEER_RISE }}
-          NH_TOP_N: ${{ vars.NH_TOP_N }}
-          NH_SEND_EMPTY: ${{ vars.NH_SEND_EMPTY }}
         run: |
-          if [ "${{ github.event_name }}" = "schedule" ]; then
-            python newhigh_top5.py --send --start-at 15:06
-          else
+          if true; then
             for kv in ${{ inputs.overrides }}; do
-              case "$kv" in NH_[A-Z_]*=*) export "$kv"; echo "이번 실행 기준 변경: $kv";; *) echo "무시: $kv";; esac
+              case "$kv" in FC_[A-Z_]*=*) export "$kv"; echo "이번 실행 기준 변경: $kv";; *) echo "무시: $kv";; esac
             done
             ARGS=""
             [ "${{ inputs.mode }}" = "close" ] && ARGS="--close"
@@ -109,6 +90,7 @@ jobs:
             [ "${{ inputs.late }}" = "true" ] && ARGS="$ARGS --late"
             [ -n "${{ inputs.start_at }}" ] && ARGS="$ARGS --start-at ${{ inputs.start_at }}"
             [ "${{ inputs.explain }}" = "true" ] && ARGS="$ARGS --explain"
+            [ "${{ inputs.learn }}" = "true" ] && ARGS="$ARGS --learn"
             [ -n "${{ inputs.date }}" ] && ARGS="$ARGS --date ${{ inputs.date }}"
-            python newhigh_top5.py $ARGS
+            python firstcandle_top5.py $ARGS
           fi

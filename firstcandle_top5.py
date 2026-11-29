@@ -96,6 +96,10 @@ def mode_cfg(mode, cfg=CFG):
     if mode == "trend":
         return {**cfg, "TREND": 1, "DROP_MIN": cfg["TREND_DROP_MIN"], "RISE_MIN": cfg["TREND_RISE_MIN"],
                 "BASE_MIN_DAYS": cfg["TREND_BASE_MIN_DAYS"]}
+    if mode == "box":
+        return {**cfg, "TREND": 1, "BOX": 1, "DROP_MIN": 0.0, "RISE_MIN": cfg["TREND_RISE_MIN"],
+                "RISE_MAX": cfg["BOX_RISE_MAX"], "BASE_MIN_DAYS": cfg["TREND_BASE_MIN_DAYS"],
+                "MA120_FALLING": 0, "EXT_MAX": 1e9, "SPIKE_MAX": 999}
     return cfg
 TAG = "FIRSTCANDLE"
 EXAMPLES = k.ROOT / "records" / "firstcandle_examples.csv"
@@ -345,7 +349,7 @@ def learn(days_back=60):
         want = (r.get("label") or "good").strip() != "bad"
         (good if want else bad).append(f)
         print(f"[{'추천' if want else '제외'}] {f['name']} {d} 상승{f['rise']:+.1f}% 대금배수{f['val_ratio']} 이평기울기{f['slopes']} "
-              f"저점대비+{f['ext_low']}% 120일선{f['ma120_gap']:+}% 급등{f['spikes']}회 저항돌파{f['res']} 전고점{f['res_age']}일전·거래{f['res_spike']}배 120일선기울기{f['ma120_slope']}% 정배열{f['aligned']} "
+              f"저점대비+{f['ext_low']}% 120일선{f['ma120_gap']:+}% 급등{f['spikes']}회 저항돌파{f['res']} 전고점{f['res_age']}일전·거래{f['res_spike']}배 120일선기울기{f['ma120_slope']}% 정배열{f['aligned']} 고점{f['peak_date']}→저점{f['bottom_date']} {f['bottom']:,.0f} "
               f"하락{f['drop']}% 바닥{f['base_days']}일 폭{f['base_range']}% 최근최대{f['recent_max_rise']:+.1f}% "
               f"이평위{f['ma_gap']:+.1f}% 밀림{f['pullback']}% → "
               + ("통과" if not fails else "걸림: " + ", ".join(fails))

@@ -27,6 +27,10 @@ on:
         description: "15:20이 지나도 발송 (놓친 날 늦게 보내기)"
         type: boolean
         default: false
+      explain:
+        description: "상승률 범위 종목마다 어느 조건에 걸렸는지 로그에 출력"
+        type: boolean
+        default: false
 
 concurrency: newhigh-top5
 
@@ -98,6 +102,7 @@ jobs:
             [ "${{ inputs.send }}" = "true" ] && ARGS="$ARGS --send"
             [ "${{ inputs.late }}" = "true" ] && ARGS="$ARGS --late"
             [ -n "${{ inputs.start_at }}" ] && ARGS="$ARGS --start-at ${{ inputs.start_at }}"
+            [ "${{ inputs.explain }}" = "true" ] && ARGS="$ARGS --explain"
             [ -n "${{ inputs.date }}" ] && ARGS="$ARGS --date ${{ inputs.date }}"
             python newhigh_top5.py $ARGS
           fi

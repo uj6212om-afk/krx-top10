@@ -4,7 +4,9 @@
   [추세돌파] 긴 하락으로 120일선이 아직 내려오는 중 바닥을 찍고, 거래대금이 터진 첫 반등이 전 고점을 만든 뒤
              (5~25일 전, 그날 거래대금 4배 이상)
   [박스돌파] 5>10>20>60>120 정배열에 120일선도 오르는 상승추세 중, 거래대금 터진 반등이 만든 전 고점(5~25일 전) 아래에서
-             25% 이내로 쉬다가 그 고점을 넘는 첫 장대양봉 (7~30%, 예시: 안랩 2026-11-25) 20·60일선 위에서 눌렸다가 그 전 고점(60일 최고가)을 넘는 첫 장대양봉
+             쉬다가 그 고점을 넘는 첫 장대양봉 (7~30%, 예시: 안랩 2026-11-25)
+  [회복돌파] 150일 동안 40% 이상 빠진 뒤 최근(5~40일 전) 바닥을 찍고 회복하다가, 120일선이 아직 내려오는 중에
+             60일 최고가를 넘는 10~20% 장대양봉 (예시: 레인보우로보틱스·RFHIC 2026-11-27) 20·60일선 위에서 눌렸다가 그 전 고점(60일 최고가)을 넘는 첫 장대양봉
              상승률은 7% 이상이면 됨 (예시: 파라다이스 2026-11-19, SK바이오팜 2026-11-27 전 고점 돌파)
 
 예시: 현대무벡스·쏠리드 2026-11-27, 올릭스 2026-11-26 (올릭스 11-27은 '두 번째' 양봉이라 제외).
@@ -58,7 +60,7 @@ CFG = dict(
     FIRST_RISE=_env("FC_FIRST_RISE", 12.0),      # 이만큼 오른 날이 있으면 '첫 양봉' 아님 (예시: 앞선 +9.6%는 허용, 올릭스 전날 +13.5%는 제외)
     BREAK_MAS=_env("FC_BREAK_MAS", "5,10,20"),
     PREV_BELOW=_env("FC_PREV_BELOW", 0),         # 1이면 어제 종가가 단기 이평 하나 이상 아래여야 함 (예시 두 개가 어제 이미 위라 기본 끔)
-    MODES=_env("FC_MODES", "base,trend,box"),    # box = 정배열 상승추세 중 박스(전 고점) 돌파        # base = 바닥 첫 양봉, trend = 상승추세 저항 돌파 (둘 중 하나만 통과해도 후보)
+    MODES=_env("FC_MODES", "base,trend,box,recovery"),  # recovery = 긴 하락 바닥 후 회복하며 60일 고가 돌파    # box = 정배열 상승추세 중 박스(전 고점) 돌파        # base = 바닥 첫 양봉, trend = 상승추세 저항 돌파 (둘 중 하나만 통과해도 후보)
     TREND=0,                                     # 내부용: trend 판정 중일 때 1
     TREND_MAS=_env("FC_TREND_MAS", "20,60"),     # trend: 이 이평선이 모두 오르는 중
     TREND_DROP_MIN=_env("FC_TREND_DROP_MIN", 8.0),  # trend: 고점 → 바닥 최소 하락폭 (얕은 눌림)
@@ -69,6 +71,11 @@ CFG = dict(
     RES_AGE_MAX=_env("FC_RES_AGE_MAX", 25),
     RES_SPIKE_MIN=_env("FC_RES_SPIKE_MIN", 4.0),  # trend: 전 고점을 만든 날(앞 3일 포함) 거래대금이 20일 평균의 이 배수 이상
     MA120_FALLING=_env("FC_MA120_FALLING", 1),
+    DEC_DAYS=_env("FC_DEC_DAYS", 150),           # recovery: 이 기간 최고가 → 최저가
+    DEC_MIN=_env("FC_DEC_MIN", 40.0),            # recovery: 최소 하락폭 % (레인보우 62%, RFHIC 66%)
+    BOT_AGE_MIN=_env("FC_BOT_AGE_MIN", 5),       # recovery: 그 최저가가 이 기간 안(최근)에 나왔어야 함
+    BOT_AGE_MAX=_env("FC_BOT_AGE_MAX", 40),
+    RECOV_EXT_MAX=_env("FC_RECOV_EXT_MAX", 120.0),  # recovery: 저점 대비 이미 오른 폭 상한
     BOX_RISE_MAX=_env("FC_BOX_RISE_MAX", 30.0),  # box: 상한가 근처까지 허용 (예시 안랩 11/25)
     BOX_DROP_MAX=_env("FC_BOX_DROP_MAX", 40.0),  # box: 박스 안 눌림(장중 저가 기준)이 이보다 깊으면 제외 (안랩 35%)
     BOX_FIRST_RISE=_env("FC_BOX_FIRST_RISE", 15.0),  # box: 최근 5일 안에 이만큼 오른 날이 있으면 첫 캔들 아님 (안랩 앞선 +12.5% 허용)   # trend: 120일선이 아직 내려오는 중(긴 하락 뒤 바닥)            # trend: 오늘 종가가 직전 이 기간 최고가(전 고점)를 넘어야 함
@@ -90,7 +97,7 @@ CFG = dict(
 BREAK = [int(x) for x in CFG["BREAK_MAS"].split(",")]
 TREND_MAS = [int(x) for x in CFG["TREND_MAS"].split(",")]
 MODES = [m.strip() for m in CFG["MODES"].split(",") if m.strip()]
-MODE_NAME = {"base": "바닥", "trend": "추세돌파", "box": "박스돌파"}
+MODE_NAME = {"base": "바닥", "trend": "추세돌파", "box": "박스돌파", "recovery": "회복돌파"}
 
 
 def mode_cfg(mode, cfg=CFG):
@@ -101,6 +108,9 @@ def mode_cfg(mode, cfg=CFG):
         return {**cfg, "TREND": 1, "BOX": 1, "DROP_MIN": 0.0, "RISE_MIN": cfg["TREND_RISE_MIN"],
                 "RISE_MAX": cfg["BOX_RISE_MAX"], "BASE_MIN_DAYS": cfg["TREND_BASE_MIN_DAYS"],
                 "MA120_FALLING": 0, "EXT_MAX": 1e9, "SPIKE_MAX": 999, "FIRST_RISE": cfg["BOX_FIRST_RISE"]}
+    if mode == "recovery":
+        return {**cfg, "RECOV": 1, "DROP_MIN": 0.0, "BASE_MIN_DAYS": 0, "BASE_RANGE": 1e9, "NO_OVER_BASE": 1,
+                "FIRST_RISE": 1e9, "EXT_MAX": cfg["RECOV_EXT_MAX"], "SPIKE_MAX": 6}
     return cfg
 TAG = "FIRSTCANDLE"
 EXAMPLES = k.ROOT / "records" / "firstcandle_examples.csv"
@@ -141,10 +151,15 @@ def features(bars, t, cfg=CFG):
         base = [b["val"] for b in bars[max(0, i - 20):i]]
         return bars[i]["val"] / (sum(base) / len(base)) if base and sum(base) else 0
     res_spike = max(vratio(i) for i in range(max(1, gi - 3), gi + 1))
+    dw = bars[max(0, t - cfg["DEC_DAYS"]):t]
+    di = max(range(len(dw)), key=lambda i: dw[i]["high"])
+    li = min(range(len(dw)), key=lambda i: dw[i]["low"] or dw[i]["close"])
     ma120_now = sum(closes[-120:]) / 120 if len(closes) >= 120 else None
     ma120_old = sum(closes[-140:-20]) / 120 if len(closes) >= 140 else None
     return dict(
         res={n: round((price / v - 1) * 100, 1) for n, v in res.items()},
+        dec=round((1 - (dw[li]["low"] or dw[li]["close"]) / dw[di]["high"]) * 100, 1) if di < li else 0.0,
+        bot_age=len(dw) - li,
         res_age=t - gi, res_spike=round(res_spike, 1),
         aligned=all(sum(closes[-a:]) / a > sum(closes[-b:]) / b for a, b in ((5, 10), (10, 20), (20, 60), (60, 120)))
         if len(closes) >= 120 else False,
@@ -187,7 +202,7 @@ def failures(f, cfg=CFG):
         out.append("바닥이탈")
     if not cfg["RISE_MIN"] <= f["rise"] <= cfg["RISE_MAX"]:
         out.append(f"상승{f['rise']:+.1f}%")
-    if f["over_base"] <= 0:
+    if f["over_base"] <= 0 and not cfg.get("NO_OVER_BASE"):
         out.append(f"바닥구간고점미돌파{f['over_base']:+.1f}%")
     if f["recent_max_rise"] >= cfg["FIRST_RISE"]:
         out.append(f"첫양봉아님(최근{f['recent_max_rise']:+.1f}%)")
@@ -211,6 +226,15 @@ def failures(f, cfg=CFG):
         out.append(f"전고점시기({f['res_age']}일전)")
     if cfg["TREND"] and f["res_spike"] < cfg["RES_SPIKE_MIN"]:
         out.append(f"전고점거래약함({f['res_spike']}배)")
+    if cfg.get("RECOV"):
+        if not cfg["BOT_AGE_MIN"] <= f["bot_age"] <= cfg["BOT_AGE_MAX"]:
+            out.append(f"바닥시기({f['bot_age']}일전)")
+        if f["dec"] < cfg["DEC_MIN"]:
+            out.append(f"긴하락부족({f['dec']:.0f}%)")
+        if f["res"][60] <= 0:
+            out.append(f"60일고가미돌파({f['res'][60]:+.1f}%)")
+        if f["ma120_slope"] is None or f["ma120_slope"] > 0:
+            out.append(f"120일선상승({f['ma120_slope']}%)")
     if cfg.get("BOX") and not f["aligned"]:
         out.append("정배열아님")
     if cfg.get("BOX") and (f["ma120_slope"] is None or f["ma120_slope"] <= 0):
@@ -352,7 +376,7 @@ def learn(days_back=60):
         fails = failures(f, mode_cfg(mode)) if (mode and want) else classify(f)[0]
         (good if want else bad).append(f)
         print(f"[{'추천' if want else '제외'}] {f['name']} {d} 상승{f['rise']:+.1f}% 대금배수{f['val_ratio']} 이평기울기{f['slopes']} "
-              f"저점대비+{f['ext_low']}% 120일선{f['ma120_gap']:+}% 급등{f['spikes']}회 저항돌파{f['res']} 전고점{f['res_age']}일전·거래{f['res_spike']}배 120일선기울기{f['ma120_slope']}% 정배열{f['aligned']} 고점{f['peak_date']}→저점{f['bottom_date']} {f['bottom']:,.0f} 최근등락{f['recent']} "
+              f"저점대비+{f['ext_low']}% 120일선{f['ma120_gap']:+}% 급등{f['spikes']}회 저항돌파{f['res']} 전고점{f['res_age']}일전·거래{f['res_spike']}배 120일선기울기{f['ma120_slope']}% 정배열{f['aligned']} 고점{f['peak_date']}→저점{f['bottom_date']} {f['bottom']:,.0f} 최근등락{f['recent']} 150일하락{f['dec']}%·바닥{f['bot_age']}일전 "
               f"하락{f['drop']}% 바닥{f['base_days']}일 폭{f['base_range']}% 최근최대{f['recent_max_rise']:+.1f}% "
               f"이평위{f['ma_gap']:+.1f}% 밀림{f['pullback']}% → "
               + ("통과" if not fails else "걸림: " + ", ".join(fails))

@@ -60,8 +60,8 @@ CFG = dict(
     MAS=_env("NH_MAS", "10,20,60,120,200"),      # 7. 정배열 이평선
     PEER_RISE=_env("NH_PEER_RISE", 3.0),         # 8. 같은 업종에서 이 % 이상 오르면 '동반 상승'
     TOP_N=_env("NH_TOP_N", 5),
-    SEND_AT=_env("NH_SEND_AT", "15:10"),
-    SEND_EMPTY=_env("NH_SEND_EMPTY", 1),         # 1이면 해당 종목이 없을 때도 '없음' 문자
+    SEND_AT=_env("NH_SEND_AT", "15:11"),         # 첫 양봉 TOP5(1순위, 15:10) 다음에 발송
+    SEND_EMPTY=_env("NH_SEND_EMPTY", 0),         # 1이면 해당 종목이 없을 때도 '없음' 문자 (첫 양봉이 1순위라 기본 끔)
     SECTOR_MAX_AGE=_env("NH_SECTOR_MAX_AGE", 7),  # 업종표 새로 받는 주기 (일)
 )
 MAS = [int(x) for x in CFG["MAS"].split(",")]
@@ -229,7 +229,45 @@ def prepare(today: dt.date, intraday: bool, offline: bool):
     return prices, codes, base_day
 
 
-def scan(today, intraday, prices, codes, base_day, kis, sectors):
+def explain(code, bars, kis, day, cfg=CFG):
+    """조건별로 따로 검사한 결과 (진단용). 상승률 범위 안 종목만 의미 있음."""
+    t = len(bars) - 1
+    today, prev = bars[t], bars[t - 1]
+    price = today["close"]
+    rise = (price / prev["close"] - 1) * 100
+    fails = []
+    cap = (prev["cap"] or today["cap"]) * price / prev["close"]
+    if cap < cfg["MIN_CAP"] * 1e8:
+        fails.append(f"시총{cap / 1e8:,.0f}억")
+    if today["val"] < cfg["MIN_VALUE"] * 1e8:
+        fails.append(f"대금{today['val'] / 1e8:,.0f}억")
+    high = max(today["high"] or price, price)
+    pullback = (1 - price / high) * 100
+    if pullback > cfg["PULLBACK_MAX"]:
+        fails.append(f"밀림{pullback:.1f}%")
+    vr = today["vol"] / prev["vol"] if prev["vol"] > 0 else 0
+    if vr < cfg["VOL_MULT"]:
+        fails.append(f"거래량{vr:.1f}배")
+    if t < max(MAS):
+        fails.append(f"상장{t + 1}일")
+    else:
+        closes = [b["close"] for b in bars]
+        ma = [sum(closes[-n:]) / n for n in MAS]
+        if not all(ma[i] > ma[i + 1] for i in range(len(ma) - 1)):
+            fails.append("정배열X")
+        ok, pattern, _ = high_pattern(bars[max(0, t - cfg["HIGH_DAYS"]):t], today, prev, cfg)
+        if not ok:
+            hb = max(bars[max(0, t - cfg["HIGH_DAYS"]):t], key=lambda b: b["high"])
+            fails.append(f"{pattern}" + (f"(고점대비{(price / hb['high'] - 1) * 100:+.0f}%, {hb['d']:%y%m%d} {hb['high']:,.0f})"
+                                         if pattern == "신고가 아님" else ""))
+    fd = flow_days(kis, code, day + dt.timedelta(days=1)) if kis else None
+    if fd and max(fd) < cfg["FLOW_MIN"]:
+        fails.append(f"수급 외{fd[0]}기{fd[1]}")
+    return dict(name=today["name"] or prev["name"], rise=rise, fails=fails, cap=cap, val=today["val"],
+                bars=" ".join(f"{b['d']:%m%d}:{b['close']:,.0f}/{b['vol']:,.0f}" for b in bars[-4:]))
+
+
+def scan(today, intraday, prices, codes, base_day, kis, sectors, show=False):
     if intraday:
         quotes = kis.multi_price(codes)
         if len(quotes) < len(codes) * 0.9:
@@ -255,6 +293,18 @@ def scan(today, intraday, prices, codes, base_day, kis, sectors):
         if x:
             cands.append(x)
     log("탈락 사유:", ", ".join(f"{a} {b}" for a, b in why.most_common()))
+    if show:
+        rows = [explain(c, rb.bars_of(prices[c], day), kis, day) for c in codes
+                if CFG["RISE_MIN"] <= rises.get(c, 0) < CFG["RISE_MAX"]]
+        rows.sort(key=lambda x: -x["rise"])
+        print(f"\n===== 진단: {day} 상승률 {CFG['RISE_MIN']:.0f}~{CFG['RISE_MAX']:.0f}% {len(rows)}종목 =====")
+        cnt = Counter(f.split("(")[0].rstrip("0123456789.,%억배일 ") if not f.startswith(("시총", "대금", "밀림", "거래량", "상장", "수급")) else f[:2] + ("" if f[:2] != "거래" else "량")
+                      for x in rows for f in x["fails"])
+        print("조건별 걸린 종목 수:", ", ".join(f"{a} {b}" for a, b in cnt.most_common()))
+        for x in rows:
+            print(f"{x['name']} {x['rise']:+.1f}% 시총{x['cap'] / 1e8:,.0f}억 대금{x['val'] / 1e8:,.0f}억 | "
+                  + (", ".join(x["fails"]) or "모두 통과") + f" | {x['bars']}")
+        print("====================")
     log(f"가격·거래량·신고가·정배열 통과 {len(cands)}종목: " + ", ".join(x["name"] for x in cands))
 
     rows = []
@@ -308,6 +358,7 @@ def main():
     ap.add_argument("--date", help="기준일 YYYY-MM-DD (장마감 기준 시험용)")
     ap.add_argument("--start-at", help="HH:MM (KST)에 현재가 조회 시작 (그 전에 일봉·업종표 준비)")
     ap.add_argument("--late", action="store_true", help="15:20이 지나도 발송")
+    ap.add_argument("--explain", action="store_true", help="상승률 범위 종목별로 걸린 조건 모두 출력")
     args = ap.parse_args()
     log("설정:", ", ".join(f"{a}={b}" for a, b in CFG.items()))
 
@@ -340,7 +391,7 @@ def main():
     if args.start_at:
         rb.wait_until(args.start_at)
 
-    rows, status, day = scan(today, intraday, prices, codes, base_day, kis, sectors)
+    rows, status, day = scan(today, intraday, prices, codes, base_day, kis, sectors, args.explain)
     log(status)
     msg = build_message(rows, day, intraday)
     print("\n===== 문자 내용 =====\n" + msg + "\n====================")

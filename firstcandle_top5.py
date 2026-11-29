@@ -1,0 +1,535 @@
+# -*- coding: utf-8 -*-
+"""첫 장대양봉 TOP5 (사용자 예시 차트에서 배운 패턴). 두 종류 중 하나만 통과해도 후보:
+  [바닥]     긴 하락 뒤 바닥 다지기 → 첫 장대양봉 (아래 1~8)
+  [추세돌파] 긴 하락으로 120일선이 아직 내려오는 중 바닥을 찍고, 거래대금이 터진 첫 반등이 전 고점을 만든 뒤
+             (5~25일 전, 그날 거래대금 4배 이상)
+  [박스돌파] 5>10>20>60>120 정배열에 120일선도 오르는 상승추세 중, 거래대금 터진 반등이 만든 전 고점(5~25일 전) 아래에서
+             쉬다가 그 고점을 넘는 첫 장대양봉 (7~30%, 예시: 안랩 2026-11-25)
+  [회복돌파] 150일 동안 40% 이상 빠진 뒤 최근(5~40일 전) 바닥을 찍고 회복하다가, 120일선이 아직 내려오는 중에
+             60일 최고가를 넘는 10~20% 장대양봉 (예시: 레인보우로보틱스·RFHIC 2026-11-27) 20·60일선 위에서 눌렸다가 그 전 고점(60일 최고가)을 넘는 첫 장대양봉
+             상승률은 7% 이상이면 됨 (예시: 파라다이스 2026-11-19, SK바이오팜 2026-11-27 전 고점 돌파)
+
+예시: 현대무벡스·쏠리드 2026-11-27, 올릭스 2026-11-26 (올릭스 11-27은 '두 번째' 양봉이라 제외).
+예시 목록은 records/firstcandle_examples.csv 에 쌓고, `--learn` 으로 예시들의 특징값을 보고 기준을 맞춘다.
+
+선정 기준 (모두 만족, 괄호는 설정 이름 FC_...)
+  1. 시가총액 1,000억 이상 (MIN_CAP), 오늘 거래대금 100억 이상 (MIN_VALUE)
+  2. 하락: 최근 60거래일 고점에서 바닥까지 20% 이상 하락 (DROP_DAYS, DROP_MIN)
+  3. 바닥 다지기: 바닥 이후 5거래일 이상 지났고(BASE_MIN_DAYS), 그동안 종가 폭 25% 이내(BASE_RANGE),
+     오늘 저가가 바닥을 깨지 않음
+  4. 첫 장대양봉: 오늘 10% 이상 20% 이하 상승(RISE_MIN~RISE_MAX), 오늘 종가가 바닥 이후 최고 종가를 넘음,
+     최근 5거래일 안에 12% 이상 오른 날이 없음 (FIRST_DAYS, FIRST_RISE)
+  5. 단기 이평 돌파: 오늘 종가가 5·10·20일선 모두 위 (BREAK_MAS, 어제 아래였는지는 PREV_BELOW=1일 때만)
+  6. 거래대금 폭증: 오늘 거래대금이 직전 20일 평균의 2.5배 이상 (VAL_AVG_DAYS, VAL_MULT)
+  7. 고가 대비 밀림 4% 이하 (PULLBACK_MAX)
+  8. 과열 제외: 120거래일 최저가 대비 80% 넘게 오른 종목, 60거래일 안에 10% 급등이 4번 이상인 종목
+     (사용자 제외 예시: 원익홀딩스 — 저점에서 3배 가까이 오른 뒤 고점 근처에서 위아래로 흔들리는 차트)
+  + 신고가 TOP5와 같은 제외 종목, 관리·경고·정지 제외
+점수(100): 거래대금 배수 30 · 바닥 기간 20 · 수급(최근 20일 외국인·기관 순매수일) 20 · 업종 동반 15 · 밀림 15
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import datetime as dt
+import os
+import sys
+from collections import Counter
+
+import krx_top10 as k
+import newhigh_top5 as nh
+import rebound_top3 as rb
+from krx_top10 import KST, log, num
+
+
+def _env(name, default):
+    v = os.getenv(name, "").strip()
+    return type(default)(v) if v else default
+
+
+CFG = dict(
+    MIN_CAP=_env("FC_MIN_CAP", 1000.0),          # 억 원
+    MIN_VALUE=_env("FC_MIN_VALUE", 100.0),       # 오늘 거래대금 (억 원)
+    DROP_DAYS=_env("FC_DROP_DAYS", 60),          # 고점을 찾는 기간 (거래일)
+    DROP_MIN=_env("FC_DROP_MIN", 20.0),          # 고점 → 바닥 최소 하락폭 %
+    BASE_MIN_DAYS=_env("FC_BASE_MIN_DAYS", 5),   # 바닥 이후 최소 경과일
+    BASE_RANGE=_env("FC_BASE_RANGE", 25.0),      # 바닥 이후 종가 최고/최저 폭 %
+    RISE_MIN=_env("FC_RISE_MIN", 10.0),
+    RISE_MAX=_env("FC_RISE_MAX", 20.0),          # 처음 조건 5번(20% 미만)과 맞춤, 상한가 급등주 제외
+    FIRST_DAYS=_env("FC_FIRST_DAYS", 5),         # 이 기간 안에
+    FIRST_RISE=_env("FC_FIRST_RISE", 12.0),      # 이만큼 오른 날이 있으면 '첫 양봉' 아님 (예시: 앞선 +9.6%는 허용, 올릭스 전날 +13.5%는 제외)
+    BREAK_MAS=_env("FC_BREAK_MAS", "5,10,20"),
+    PREV_BELOW=_env("FC_PREV_BELOW", 0),         # 1이면 어제 종가가 단기 이평 하나 이상 아래여야 함 (예시 두 개가 어제 이미 위라 기본 끔)
+    MODES=_env("FC_MODES", "base,trend,box,recovery"),  # recovery = 긴 하락 바닥 후 회복하며 60일 고가 돌파    # box = 정배열 상승추세 중 박스(전 고점) 돌파        # base = 바닥 첫 양봉, trend = 상승추세 저항 돌파 (둘 중 하나만 통과해도 후보)
+    TREND=0,                                     # 내부용: trend 판정 중일 때 1
+    TREND_MAS=_env("FC_TREND_MAS", "20,60"),     # trend: 이 이평선이 모두 오르는 중
+    TREND_DROP_MIN=_env("FC_TREND_DROP_MIN", 8.0),  # trend: 고점 → 바닥 최소 하락폭 (얕은 눌림)
+    TREND_RISE_MIN=_env("FC_TREND_RISE_MIN", 7.0),  # trend: 최소 상승률 (예시 SK바이오팜 11/27 +7.85%)
+    TREND_BASE_MIN_DAYS=_env("FC_TREND_BASE_MIN_DAYS", 3),  # trend: 눌림 저점 이후 최소 경과일 (예시 SK바이오팜 4일)
+    RES_DAYS=_env("FC_RES_DAYS", 60),
+    RES_AGE_MIN=_env("FC_RES_AGE_MIN", 5),       # trend: 전 고점이 이 기간 안(최근)에 만들어졌어야 함 (오래된 고점 돌파 제외)
+    RES_AGE_MAX=_env("FC_RES_AGE_MAX", 25),
+    RES_SPIKE_MIN=_env("FC_RES_SPIKE_MIN", 4.0),  # trend: 전 고점을 만든 날(앞 3일 포함) 거래대금이 20일 평균의 이 배수 이상
+    MA120_FALLING=_env("FC_MA120_FALLING", 1),
+    DEC_DAYS=_env("FC_DEC_DAYS", 150),           # recovery: 이 기간 최고가 → 최저가
+    DEC_MIN=_env("FC_DEC_MIN", 40.0),            # recovery: 최소 하락폭 % (레인보우 62%, RFHIC 66%)
+    BOT_AGE_MIN=_env("FC_BOT_AGE_MIN", 5),       # recovery: 그 최저가가 이 기간 안(최근)에 나왔어야 함
+    BOT_AGE_MAX=_env("FC_BOT_AGE_MAX", 40),
+    RECOV_EXT_MAX=_env("FC_RECOV_EXT_MAX", 120.0),  # recovery: 저점 대비 이미 오른 폭 상한
+    BOX_RISE_MAX=_env("FC_BOX_RISE_MAX", 30.0),  # box: 상한가 근처까지 허용 (예시 안랩 11/25)
+    BOX_DROP_MAX=_env("FC_BOX_DROP_MAX", 40.0),  # box: 박스 안 눌림(장중 저가 기준)이 이보다 깊으면 제외 (안랩 35%)
+    BOX_FIRST_RISE=_env("FC_BOX_FIRST_RISE", 15.0),  # box: 최근 5일 안에 이만큼 오른 날이 있으면 첫 캔들 아님 (안랩 앞선 +12.5% 허용)   # trend: 120일선이 아직 내려오는 중(긴 하락 뒤 바닥)            # trend: 오늘 종가가 직전 이 기간 최고가(전 고점)를 넘어야 함
+    TREND_LOOK=_env("FC_TREND_LOOK", 5),         # 이평선 기울기: 오늘 값 > TREND_LOOK 거래일 전 값
+    EXT_DAYS=_env("FC_EXT_DAYS", 120),           # 과열 제외: 이 기간 최저가 대비
+    EXT_MAX=_env("FC_EXT_MAX", 80.0),            # 이 % 넘게 이미 오른 종목은 제외 (사용자 제외 예시: 원익홀딩스 +130% 이상)
+    SPIKE_DAYS=_env("FC_SPIKE_DAYS", 60),        # 과열 제외: 이 기간에
+    SPIKE_MAX=_env("FC_SPIKE_MAX", 4),           # 10% 이상 급등한 날이 이만큼 이상이면 제외 (오르내림 반복)
+    VAL_AVG_DAYS=_env("FC_VAL_AVG_DAYS", 20),
+    VAL_MULT=_env("FC_VAL_MULT", 2.5),
+    PULLBACK_MAX=_env("FC_PULLBACK_MAX", 4.0),   # 예시 올릭스 11/26 밀림 3.4%
+    FLOW_DAYS=_env("FC_FLOW_DAYS", 20),
+    FLOW_MIN=_env("FC_FLOW_MIN", 0),             # 0이면 수급은 점수에만 반영
+    PEER_RISE=_env("FC_PEER_RISE", 3.0),
+    STOP_MAX=_env("FC_STOP_MAX", 7.0),           # 손절: 양봉 몸통 중간값, 단 매수가 대비 최대 -7%
+    R_MULT=_env("FC_R_MULT", 2.0),               # 목표: 매수가 + 손절폭 × 이 배수
+    HOLD=_env("FC_HOLD", "base:1,trend:5,box:5,recovery:10"),  # 유형별 최대 보유일 (11/29 과거 시험: 바닥형은 다음날이 가장 나았고 3일 이상 들면 평균 손실, 회복돌파형은 10일 평균 +2.1%(6건). 추세·박스는 표본 2~3건이라 임시 5일)
+    TOP_N=_env("FC_TOP_N", 5),
+    SEND_AT=_env("FC_SEND_AT", "15:10"),
+    SEND_EMPTY=_env("FC_SEND_EMPTY", 1),
+)
+BREAK = [int(x) for x in CFG["BREAK_MAS"].split(",")]
+TREND_MAS = [int(x) for x in CFG["TREND_MAS"].split(",")]
+MODES = [m.strip() for m in CFG["MODES"].split(",") if m.strip()]
+HOLD = {a: int(b) for a, b in (x.split(":") for x in CFG["HOLD"].split(","))}
+MODE_NAME = {"base": "바닥", "trend": "추세돌파", "box": "박스돌파", "recovery": "회복돌파"}
+
+
+def mode_cfg(mode, cfg=CFG):
+    if mode == "trend":
+        return {**cfg, "TREND": 1, "DROP_MIN": cfg["TREND_DROP_MIN"], "RISE_MIN": cfg["TREND_RISE_MIN"],
+                "BASE_MIN_DAYS": cfg["TREND_BASE_MIN_DAYS"]}
+    if mode == "box":
+        return {**cfg, "TREND": 1, "BOX": 1, "DROP_MIN": 0.0, "RISE_MIN": cfg["TREND_RISE_MIN"],
+                "RISE_MAX": cfg["BOX_RISE_MAX"], "BASE_MIN_DAYS": cfg["TREND_BASE_MIN_DAYS"],
+                "MA120_FALLING": 0, "EXT_MAX": 1e9, "SPIKE_MAX": 999, "FIRST_RISE": cfg["BOX_FIRST_RISE"]}
+    if mode == "recovery":
+        return {**cfg, "RECOV": 1, "DROP_MIN": 0.0, "BASE_MIN_DAYS": 0, "BASE_RANGE": 1e9, "NO_OVER_BASE": 1,
+                "FIRST_RISE": 1e9, "EXT_MAX": cfg["RECOV_EXT_MAX"], "SPIKE_MAX": 6}
+    return cfg
+TAG = "FIRSTCANDLE"
+EXAMPLES = k.ROOT / "records" / "firstcandle_examples.csv"
+
+
+# ───────────── 특징값 (기준과 무관하게 계산 → 학습·진단에 같이 씀) ─────────────
+def features(bars, t, cfg=CFG):
+    if t < max(max(BREAK), max(TREND_MAS) + cfg["TREND_LOOK"], cfg["VAL_AVG_DAYS"], cfg["DROP_DAYS"] // 2) + 1:
+        return None
+    today, prev = bars[t], bars[t - 1]
+    price = today["close"]
+    closes = [b["close"] for b in bars[:t + 1]]
+    hist = bars[max(0, t - cfg["DROP_DAYS"]):t]
+    p = max(range(len(hist)), key=lambda i: hist[i]["high"])
+    after = hist[p:]
+    lo = p + min(range(len(after)), key=lambda i: after[i]["low"])
+    base = hist[lo:]
+    base_closes = [b["close"] for b in base]
+    vals = [b["val"] for b in bars[t - cfg["VAL_AVG_DAYS"]:t]]
+    avg_val = sum(vals) / len(vals) if vals else 0
+    ma = {n: sum(closes[-n:]) / n for n in BREAK}
+    pma = {n: sum(closes[-n - 1:-1]) / n for n in BREAK}
+    recent = [(bars[i]["close"] / bars[i - 1]["close"] - 1) * 100 for i in range(max(1, t - cfg["FIRST_DAYS"]), t)]
+    high = max(today["high"] or price, price)
+    lk = cfg["TREND_LOOK"]
+    slopes = {n: (sum(closes[-n:]) / sum(closes[-n - lk:-lk]) - 1) * 100 for n in TREND_MAS}  # n일선 lk일 변화율 %
+    ext_win = bars[max(0, t - cfg["EXT_DAYS"]):t + 1]
+    ext_low = min(b["low"] or b["close"] for b in ext_win)
+    spikes = sum(1 for i in range(max(1, t - cfg["SPIKE_DAYS"]), t)
+                 if (bars[i]["close"] / bars[i - 1]["close"] - 1) * 100 >= 10)
+    ma120 = sum(closes[-120:]) / 120 if len(closes) >= 120 else None
+    res = {n: max(b["high"] for b in bars[t - n:t]) for n in (20, 60, cfg["RES_DAYS"])}
+    # 전 고점이 언제, 어떤 거래로 만들어졌나 (SK바이오팜형: 바닥에서 거래대금 터진 첫 반등이 만든 고점)
+    rw = bars[t - cfg["RES_DAYS"]:t]
+    ri = max(i for i, b in enumerate(rw) if b["high"] == res[cfg["RES_DAYS"]])
+    gi = t - cfg["RES_DAYS"] + ri               # 전 고점 날의 전체 인덱스
+    def vratio(i):
+        base = [b["val"] for b in bars[max(0, i - 20):i]]
+        return bars[i]["val"] / (sum(base) / len(base)) if base and sum(base) else 0
+    res_spike = max(vratio(i) for i in range(max(1, gi - 3), gi + 1))
+    dw = bars[max(0, t - cfg["DEC_DAYS"]):t]
+    di = max(range(len(dw)), key=lambda i: dw[i]["high"])
+    li = min(range(len(dw)), key=lambda i: dw[i]["low"] or dw[i]["close"])
+    ma120_now = sum(closes[-120:]) / 120 if len(closes) >= 120 else None
+    ma120_old = sum(closes[-140:-20]) / 120 if len(closes) >= 140 else None
+    return dict(
+        res={n: round((price / v - 1) * 100, 1) for n, v in res.items()},
+        dec=round((1 - (dw[li]["low"] or dw[li]["close"]) / dw[di]["high"]) * 100, 1) if di < li else 0.0,
+        bot_age=len(dw) - li,
+        res_age=t - gi, res_spike=round(res_spike, 1),
+        aligned=all(sum(closes[-a:]) / a > sum(closes[-b:]) / b for a, b in ((5, 10), (10, 20), (20, 60), (60, 120)))
+        if len(closes) >= 120 else False,
+        ma120_slope=round((ma120_now / ma120_old - 1) * 100, 1) if ma120_old else None,
+        ext_low=round((price / ext_low - 1) * 100, 1), spikes=spikes,
+        ma120_gap=round((price / ma120 - 1) * 100, 1) if ma120 else None,
+        slopes={n: round(v, 1) for n, v in slopes.items()}, rising=sum(v > 0 for v in slopes.values()),
+        name=today["name"] or prev["name"], price=price, open=today["open"] or prev["close"],
+        cap=(prev["cap"] or today["cap"]) * price / prev["close"], value=today["val"],
+        rise=round((price / prev["close"] - 1) * 100, 1),
+        pullback=round((1 - price / high) * 100, 2),
+        drop=round((1 - hist[lo]["low"] / hist[p]["high"]) * 100, 1),
+        peak_date=hist[p]["d"], bottom_date=hist[lo]["d"], bottom=hist[lo]["low"],
+        base_days=len(base), base_range=round((max(base_closes) / min(base_closes) - 1) * 100, 1),
+        over_base=round((price / max(base_closes) - 1) * 100, 1),
+        broke_low=bool(today["low"] and today["low"] < hist[lo]["low"]),
+        recent_max_rise=round(max(recent), 1) if recent else 0.0,
+        recent=[round(x, 1) for x in recent],
+        above_mas=all(price > ma[n] for n in BREAK),
+        prev_below=any(prev["close"] <= pma[n] for n in BREAK),
+        ma_gap=round((price / max(ma.values()) - 1) * 100, 1),
+        val_ratio=round(today["val"] / avg_val, 1) if avg_val else 0.0,
+    )
+
+
+def failures(f, cfg=CFG):
+    """기준에 걸린 항목 목록 (빈 목록이면 통과)."""
+    out = []
+    if f["cap"] < cfg["MIN_CAP"] * 1e8:
+        out.append(f"시총{f['cap'] / 1e8:,.0f}억")
+    if f["value"] < cfg["MIN_VALUE"] * 1e8:
+        out.append(f"대금{f['value'] / 1e8:,.0f}억")
+    if f["drop"] < cfg["DROP_MIN"]:
+        out.append(f"하락{f['drop']:.0f}%")
+    if f["base_days"] < cfg["BASE_MIN_DAYS"]:
+        out.append(f"바닥{f['base_days']}일")
+    if f["base_range"] > cfg["BASE_RANGE"]:
+        out.append(f"바닥폭{f['base_range']:.0f}%")
+    if f["broke_low"]:
+        out.append("바닥이탈")
+    if not cfg["RISE_MIN"] <= f["rise"] <= cfg["RISE_MAX"]:
+        out.append(f"상승{f['rise']:+.1f}%")
+    if f["over_base"] <= 0 and not cfg.get("NO_OVER_BASE"):
+        out.append(f"바닥구간고점미돌파{f['over_base']:+.1f}%")
+    if f["recent_max_rise"] >= cfg["FIRST_RISE"]:
+        out.append(f"첫양봉아님(최근{f['recent_max_rise']:+.1f}%)")
+    if not f["above_mas"]:
+        out.append("이평아래")
+    if cfg["PREV_BELOW"] and not f["prev_below"]:
+        out.append("어제이미이평위")
+    if f["val_ratio"] < cfg["VAL_MULT"]:
+        out.append(f"대금배수{f['val_ratio']:.1f}")
+    if f["pullback"] > cfg["PULLBACK_MAX"]:
+        out.append(f"밀림{f['pullback']:.1f}%")
+    if f["ext_low"] > cfg["EXT_MAX"]:
+        out.append(f"과열(저점대비+{f['ext_low']:.0f}%)")
+    if f["spikes"] >= cfg["SPIKE_MAX"]:
+        out.append(f"급등반복({f['spikes']}회)")
+    if cfg["TREND"] and f["rising"] < len(f["slopes"]):
+        out.append("이평하락(" + "/".join(f"{n}일{v:+.1f}%" for n, v in f["slopes"].items() if v <= 0) + ")")
+    if cfg["TREND"] and f["res"][cfg["RES_DAYS"]] <= 0:
+        out.append(f"저항미돌파({cfg['RES_DAYS']}일고가{f['res'][cfg['RES_DAYS']]:+.1f}%)")
+    if cfg["TREND"] and not cfg["RES_AGE_MIN"] <= f["res_age"] <= cfg["RES_AGE_MAX"]:
+        out.append(f"전고점시기({f['res_age']}일전)")
+    if cfg["TREND"] and f["res_spike"] < cfg["RES_SPIKE_MIN"]:
+        out.append(f"전고점거래약함({f['res_spike']}배)")
+    if cfg.get("RECOV"):
+        if not cfg["BOT_AGE_MIN"] <= f["bot_age"] <= cfg["BOT_AGE_MAX"]:
+            out.append(f"바닥시기({f['bot_age']}일전)")
+        if f["dec"] < cfg["DEC_MIN"]:
+            out.append(f"긴하락부족({f['dec']:.0f}%)")
+        if f["res"][60] <= 0:
+            out.append(f"60일고가미돌파({f['res'][60]:+.1f}%)")
+        if f["ma120_slope"] is None or f["ma120_slope"] > 0:
+            out.append(f"120일선상승({f['ma120_slope']}%)")
+    if cfg.get("BOX") and not f["aligned"]:
+        out.append("정배열아님")
+    if cfg.get("BOX") and (f["ma120_slope"] is None or f["ma120_slope"] <= 0):
+        out.append(f"120일선하락({f['ma120_slope']}%)")
+    if cfg.get("BOX") and f["drop"] > cfg["BOX_DROP_MAX"]:
+        out.append(f"박스눌림깊음({f['drop']:.0f}%)")
+    if cfg["TREND"] and cfg["MA120_FALLING"] and (f["ma120_slope"] is None or f["ma120_slope"] > 0):
+        out.append(f"120일선상승({f['ma120_slope']}%)")
+    return out
+
+
+def plan(f, cfg=CFG):
+    """(손절가, 목표가). 손절 = 오늘 양봉 몸통 중간(시가·현재가 평균), 최대 -STOP_MAX%."""
+    price = f["price"]
+    stop = max((f["open"] + price) / 2, price * (1 - cfg["STOP_MAX"] / 100))
+    stop = min(stop, price * 0.98)
+    return stop, price + cfg["R_MULT"] * (price - stop)
+
+
+def simulate(bars, t, stop, target, hold, cost=0.25):
+    """신호일 종가 매수 → 손절/목표/보유일 만기 중 먼저 오는 것. 수익률 %(비용 차감), 보유일."""
+    entry = bars[t]["close"]
+    for k_ in range(1, hold + 1):
+        if t + k_ >= len(bars):
+            return None
+        b = bars[t + k_]
+        if b["open"] <= stop:
+            return (b["open"] / entry - 1) * 100 - cost, k_
+        if b["low"] <= stop:
+            return (stop / entry - 1) * 100 - cost, k_
+        if b["high"] >= target:
+            return (max(b["open"], target) / entry - 1) * 100 - cost, k_
+    return (bars[t + hold]["close"] / entry - 1) * 100 - cost, hold
+
+
+def classify(f):
+    """(걸린 조건, 통과한 종류). 여러 종류 중 하나라도 통과하면 통과. 못 하면 걸린 게 가장 적은 종류의 사유."""
+    best = None
+    for m in MODES:
+        fails = failures(f, mode_cfg(m))
+        if not fails:
+            return [], m
+        if best is None or len(fails) < len(best[0]):
+            best = (fails, m)
+    return best
+
+
+def score(x, cfg=CFG):
+    s = 30 * min(1, max(0, (x["val_ratio"] - cfg["VAL_MULT"]) / 5))      # 2.5배 0 … 7.5배 이상 30
+    s += 20 * min(1, x["base_days"] / 20)                                 # 바닥 20일 이상 만점
+    s += 20 * min(1, max(0, x["fdays"] + x["idays"]) / 20)
+    s += 15 * min(1, x["peers"] / 3)
+    s += 15 * max(0, 1 - x["pullback"] / cfg["PULLBACK_MAX"]) if cfg["PULLBACK_MAX"] > 0 else 15
+    s += 10 * x["rising"] / max(1, len(x["slopes"]))                     # 오르는 이평선 비율 (가산점)
+    return round(s, 1)
+
+
+# ───────────── 선정 ─────────────
+def scan(today, intraday, prices, codes, base_day, kis, sectors, show=False):
+    if intraday:
+        quotes = kis.multi_price(codes)
+        if len(quotes) < len(codes) * 0.9:
+            raise RuntimeError(f"현재가 조회 실패가 많음 ({len(quotes)}/{len(codes)})")
+        for c, q in quotes.items():
+            y = prices[c][base_day]
+            prices[c][today] = {**y, "TDD_CLSPRC": q["price"], "ACC_TRDVOL": q["vol"], "ACC_TRDVAL": q["val"],
+                                "TDD_HGPRC": q.get("high") or q["price"], "TDD_LWPRC": q.get("low") or q["price"],
+                                "TDD_OPNPRC": q.get("open") or q["price"]}
+    day = today if intraday else base_day
+    rises, cands, diag, why = {}, [], [], Counter()
+    for c in codes:
+        if day not in prices[c]:
+            continue
+        bars = rb.bars_of(prices[c], day)
+        if len(bars) < 2:
+            continue
+        rises[c] = (bars[-1]["close"] / bars[-2]["close"] - 1) * 100
+        f = features(bars, len(bars) - 1)
+        if not f:
+            why["상장기간 부족"] += 1
+            continue
+        fails, kind = classify(f)
+        for x in fails:
+            why[x.rstrip("0123456789.,%억일+-()").split("(")[0]] += 1
+        if min(CFG["RISE_MIN"], CFG["TREND_RISE_MIN"]) <= f["rise"] <= max(CFG["RISE_MAX"], CFG["BOX_RISE_MAX"]):
+            diag.append((c, f, fails))
+        if not fails:
+            cands.append({**f, "code": c, "kind": kind})
+    log("걸린 조건(중복 포함):", ", ".join(f"{a} {b}" for a, b in why.most_common()))
+    if show:
+        diag.sort(key=lambda x: (len(x[2]), -x[1]["rise"]))
+        print(f"\n===== 진단: {day} 상승률 {CFG['RISE_MIN']:.0f}% 이상 {len(diag)}종목 (걸린 조건 적은 순) =====")
+        for c, f, fails in diag[:60]:
+            print(f"{f['name']}({c}) {f['rise']:+.1f}% 대금{f['value'] / 1e8:,.0f}억 대금배수{f['val_ratio']} "
+                  f"하락{f['drop']:.0f}% 바닥{f['base_days']}일 폭{f['base_range']:.0f}% | "
+                  + (", ".join(fails) or "모두 통과"))
+        print("====================")
+    log(f"가격 조건 통과 {len(cands)}종목: " + ", ".join(x["name"] for x in cands))
+    rows = []
+    for x in cands:
+        fd = None
+        if kis:
+            q = kis.status(x["code"])
+            if q and k.bad_status(q, False):
+                log(f"  관리·경고·정지로 제외: {x['name']}")
+                continue
+            fd = nh.flow_days(kis, x["code"], day if intraday else day + dt.timedelta(days=1), CFG)
+        x["fdays"], x["idays"] = fd if fd else (-1, -1)
+        if kis and CFG["FLOW_MIN"] and (not fd or max(fd) < CFG["FLOW_MIN"]):
+            log(f"  수급 부족으로 제외: {x['name']}")
+            continue
+        x["sector"], x["peers"], x["sector_avg"] = nh.sector_peers(x["code"], sectors, rises, CFG)
+        x["score"] = score(x)
+        x["stop"], x["target"] = plan(x)
+        x["hold"] = HOLD.get(x["kind"], 5)
+        rows.append(x)
+    rows.sort(key=lambda x: (-x["score"], -x["cap"], x["code"]))
+    return rows[:CFG["TOP_N"]], f"가격 조건 통과 {len(cands)} → 상태 통과 {len(rows)}", day
+
+
+def k_round(p):
+    """호가 단위 근사 반올림."""
+    tick = 1 if p < 2000 else 5 if p < 5000 else 10 if p < 20000 else 50 if p < 50000 else 100 if p < 200000 else 500 if p < 500000 else 1000
+    return round(p / tick) * tick
+
+
+def build_message(rows, day, intraday):
+    when = f"{day:%m/%d} {dt.datetime.now(KST):%H:%M} 장중" if intraday else f"{day:%m/%d} 장마감"
+    lines = [f"[첫 양봉 TOP{CFG['TOP_N']}] {when}"]
+    if not rows:
+        lines += ["", "오늘은 조건에 맞는 종목이 없습니다."]
+    for j, x in enumerate(rows, 1):
+        flow = f"외{x['fdays']}·기{x['idays']}일" if x["fdays"] >= 0 else "수급?"
+        lines += ["", f"{j}. {x['name']} {x['score']:.0f}점 ({MODE_NAME[x['kind']]})",
+                  f"  {x['price']:,.0f}원 {x['rise']:+.1f}% 고가대비-{x['pullback']:.1f}%",
+                  f"  대금{x['value'] / 1e8:,.0f}억({x['val_ratio']:.1f}배) {flow}",
+                  f"  손절 {k_round(x['stop']):,.0f} / 목표 {k_round(x['target']):,.0f} / 최대 {x['hold']}일 보유"]
+    lines += ["", "※ 탐색용, 투자 판단은 본인 책임"]
+    return "\n".join(lines)
+
+
+# ───────────── 예시로 배우기 ─────────────
+def load_examples():
+    if not EXAMPLES.is_file():
+        return []
+    with EXAMPLES.open(encoding="utf-8-sig", newline="") as f:
+        return [r for r in csv.DictReader(f) if (r.get("code") or "").strip()]
+
+
+def learn(days_back=60, bt_days=110):
+    """예시들의 특징값과 현재 기준 통과 여부, 기준 제안, 최근 기간 신호 수를 보여 준다."""
+    ex = load_examples()
+    if not ex:
+        raise RuntimeError(f"예시 파일이 없습니다: {EXAMPLES}")
+    last = max(dt.date.fromisoformat(r["date"]) for r in ex)
+    end = k.previous_session(dt.datetime.now(KST).date())
+    prices, latest = k.load_prices(max(end, last), False)
+    good, bad = [], []
+    print("\n===== 예시 특징값 =====")
+    for r in ex:
+        code, d = r["code"].strip().zfill(6), dt.date.fromisoformat(r["date"])
+        bars = rb.bars_of(prices.get(code, {}), d)
+        if not bars or bars[-1]["d"] != d:
+            print(f"{r.get('name', code)} {d}: 일봉 없음")
+            continue
+        f = features(bars, len(bars) - 1)
+        mode = (r.get("mode") or "").strip()
+        want = (r.get("label") or "good").strip() != "bad"
+        # 추천 예시는 지정한 종류로, 제외 예시는 모든 종류에서 걸려야 함
+        fails = failures(f, mode_cfg(mode)) if (mode and want) else classify(f)[0]
+        (good if want else bad).append(f)
+        print(f"[{'추천' if want else '제외'}] {f['name']} {d} 상승{f['rise']:+.1f}% 대금배수{f['val_ratio']} 이평기울기{f['slopes']} "
+              f"저점대비+{f['ext_low']}% 120일선{f['ma120_gap']:+}% 급등{f['spikes']}회 저항돌파{f['res']} 전고점{f['res_age']}일전·거래{f['res_spike']}배 120일선기울기{f['ma120_slope']}% 정배열{f['aligned']} 고점{f['peak_date']}→저점{f['bottom_date']} {f['bottom']:,.0f} 최근등락{f['recent']} 150일하락{f['dec']}%·바닥{f['bot_age']}일전 "
+              f"하락{f['drop']}% 바닥{f['base_days']}일 폭{f['base_range']}% 최근최대{f['recent_max_rise']:+.1f}% "
+              f"이평위{f['ma_gap']:+.1f}% 밀림{f['pullback']}% → "
+              + ("통과" if not fails else "걸림: " + ", ".join(fails))
+              + ("  ← 기대와 다름" if bool(fails) == want else ""))
+    if good:
+        print("\n추천 예시를 모두 통과시키는 가장 엄격한 기준:")
+        print(f"  FC_VAL_MULT ≤ {min(f['val_ratio'] for f in good)}  FC_DROP_MIN ≤ {min(f['drop'] for f in good)}  "
+              f"FC_BASE_MIN_DAYS ≤ {min(f['base_days'] for f in good)}  FC_BASE_RANGE ≥ {max(f['base_range'] for f in good)}  "
+              f"FC_RISE_MIN ≤ {min(f['rise'] for f in good)}  FC_PULLBACK_MAX ≥ {max(f['pullback'] for f in good)}  "
+              f"FC_FIRST_RISE > {max(f['recent_max_rise'] for f in good)}")
+    # 최근 기간 신호 수 (기준이 너무 느슨한지 확인)
+    all_sessions = sorted({d for r in prices.values() for d in r if d <= latest})
+    sessions = all_sessions[-days_back:]
+    bt_sessions = all_sessions[-bt_days:-1]
+    per_day = Counter()
+    hits = []
+    for c, r in prices.items():
+        last_rec = r.get(latest) or r[max(r)]
+        if k.is_excluded_section(last_rec) or not k.is_common_stock(str(last_rec.get("ISU_NM", "")), c):
+            continue
+        bars = rb.bars_of(r, latest)
+        idx = {b["d"]: i for i, b in enumerate(bars)}
+        for d in sessions:
+            if d in idx and (f := features(bars, idx[d])) and not (cl := classify(f))[0]:
+                per_day[d] += 1
+                hits.append((d, f["name"], f["rise"], f["val_ratio"], f["drop"], f["slopes"], cl[1]))
+    # 과거 시험: 신호일 종가 매수, 손절·목표·보유일
+    bt = {}
+    for c, r in prices.items():
+        last_rec = r.get(latest) or r[max(r)]
+        if k.is_excluded_section(last_rec) or not k.is_common_stock(str(last_rec.get("ISU_NM", "")), c):
+            continue
+        bars = rb.bars_of(r, latest)
+        idx = {b["d"]: i for i, b in enumerate(bars)}
+        for d in bt_sessions:
+            if d in idx and (f := features(bars, idx[d])) and not (cl := classify(f))[0]:
+                bt.setdefault(cl[1], []).append((bars, idx[d], f))
+    print(f"\n===== 과거 시험 (최근 {len(bt_sessions)}거래일 신호, 신호일 종가 매수, 비용 0.25%) =====")
+    for kind, sigs in sorted(bt.items()):
+        print(f"[{MODE_NAME[kind]}] 신호 {len(sigs)}건")
+        for rm in (1.5, 2.0, 3.0):
+            cells = []
+            for hold in (1, 3, 5, 10):
+                res = []
+                for bars, t, f in sigs:
+                    st, tg = plan(f, {**CFG, "R_MULT": rm})
+                    if (o := simulate(bars, t, st, tg, hold)):
+                        res.append(o[0])
+                if res:
+                    cells.append(f"{hold}일 평균{sum(res) / len(res):+.1f}% 승률{sum(x > 0 for x in res) / len(res) * 100:.0f}%({len(res)})")
+            print(f"  목표 손절폭×{rm}: " + " | ".join(cells))
+    n = len(sessions)
+    print(f"\n최근 {n}거래일 신호: 총 {sum(per_day.values())}건, 신호 있는 날 {len(per_day)}일 "
+          f"(하루 평균 {sum(per_day.values()) / n:.1f}건)")
+    print("종류별:", dict(Counter(h[6] for h in hits)))
+    for d, name, rise, vr, drop, sl, kind in sorted(hits, key=lambda h: h[0])[-40:]:
+        print(f"  {d} [{MODE_NAME[kind]}] {name} {rise:+.1f}% 대금{vr}배 고점-{drop:.0f}% 이평기울기 " + " ".join(f"{n}일{v:+.1f}%" for n, v in sl.items()))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--send", action="store_true")
+    ap.add_argument("--force", action="store_true")
+    ap.add_argument("--close", action="store_true", help="장마감 일봉 기준")
+    ap.add_argument("--date", help="기준일 YYYY-MM-DD (장마감 기준)")
+    ap.add_argument("--start-at", help="HH:MM (KST)에 현재가 조회 시작")
+    ap.add_argument("--late", action="store_true")
+    ap.add_argument("--explain", action="store_true", help="상승 종목마다 걸린 조건 출력")
+    ap.add_argument("--learn", action="store_true", help="예시 파일로 특징값·기준 제안·최근 신호 수 출력")
+    args = ap.parse_args()
+    log("설정:", ", ".join(f"{a}={b}" for a, b in CFG.items()))
+    if args.learn:
+        return learn()
+
+    now = dt.datetime.now(KST)
+    intraday = not (args.close or args.date)
+    if args.date:
+        today = dt.date.fromisoformat(args.date)
+    else:
+        today = k.target_session(now)
+        if today is None:
+            if args.send:
+                log("오늘은 휴장일이라 종료합니다.")
+                return
+            today, intraday = k.previous_session(now.date()), False
+    if args.send and not args.force and (k.SENT / f"{TAG}_{today:%Y%m%d}.txt").exists():
+        log(f"{today} 문자는 이미 보냈습니다.")
+        return
+    prices, codes, base_day = nh.prepare(today, intraday, False)
+    kis = k.Kis()
+    sectors = nh.load_sectors()[0]
+    stop = now.replace(hour=15, minute=0, second=0, microsecond=0) if intraday else None
+    if not stop or dt.datetime.now(KST) < stop:
+        sectors = nh.refresh_sectors(kis, codes, stop)
+    if args.start_at:
+        rb.wait_until(args.start_at)
+    rows, status, day = scan(today, intraday, prices, codes, base_day, kis, sectors, args.explain)
+    log(status)
+    msg = build_message(rows, day, intraday)
+    print("\n===== 문자 내용 =====\n" + msg + "\n====================")
+    if not args.send:
+        log("미리보기만 했습니다. 실제 발송은 --send")
+        return
+    if not rows and not CFG["SEND_EMPTY"]:
+        return
+    late = intraday and dt.datetime.now(KST).strftime("%H:%M") > "15:20"
+    if intraday and not late:
+        rb.wait_until(CFG["SEND_AT"])
+        late = dt.datetime.now(KST).strftime("%H:%M") > "15:20"
+    if late and not args.late:
+        log("15:20이 지나 발송하지 않습니다.")
+        sys.exit(2)
+    k.send_sms(msg, day, args.force, TAG, subject="바닥 첫 양봉 TOP5")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:
+        print("실행 실패:", e, file=sys.stderr)
+        sys.exit(1)

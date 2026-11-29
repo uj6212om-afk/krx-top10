@@ -53,3 +53,10 @@ for name, d in items:
     av.set_xticks(ticks); av.set_xticklabels([f"{bars[idx[x]]['d']:%m/%d}" for x in ticks])
     fig.tight_layout(); fig.savefig(f"charts/{sig:%m%d}_{name}.png", dpi=110); plt.close(fig)
     print("저장", name)
+import base64, glob
+for p in sorted(glob.glob("charts/*.png")):
+    b = base64.b64encode(open(p, "rb").read()).decode()
+    print(f"B64BEGIN {os.path.basename(p)}")
+    for i in range(0, len(b), 4000):
+        print("B64 " + b[i:i + 4000])
+    print("B64END")

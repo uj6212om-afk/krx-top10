@@ -9,11 +9,11 @@
   2. 하락: 최근 60거래일 고점에서 바닥까지 20% 이상 하락 (DROP_DAYS, DROP_MIN)
   3. 바닥 다지기: 바닥 이후 5거래일 이상 지났고(BASE_MIN_DAYS), 그동안 종가 폭 25% 이내(BASE_RANGE),
      오늘 저가가 바닥을 깨지 않음
-  4. 첫 장대양봉: 오늘 10% 이상 상승(RISE_MIN~RISE_MAX), 오늘 종가가 바닥 이후 최고 종가를 넘음,
-     최근 5거래일 안에 8% 이상 오른 날이 없음 (FIRST_DAYS, FIRST_RISE)
-  5. 단기 이평 돌파: 오늘 종가가 5·10·20일선 모두 위, 어제 종가는 그중 하나 이상 아래 (BREAK_MAS)
+  4. 첫 장대양봉: 오늘 10% 이상 20% 이하 상승(RISE_MIN~RISE_MAX), 오늘 종가가 바닥 이후 최고 종가를 넘음,
+     최근 5거래일 안에 12% 이상 오른 날이 없음 (FIRST_DAYS, FIRST_RISE)
+  5. 단기 이평 돌파: 오늘 종가가 5·10·20일선 모두 위 (BREAK_MAS, 어제 아래였는지는 PREV_BELOW=1일 때만)
   6. 거래대금 폭증: 오늘 거래대금이 직전 20일 평균의 2.5배 이상 (VAL_AVG_DAYS, VAL_MULT)
-  7. 고가 대비 밀림 3% 이하 (PULLBACK_MAX)
+  7. 고가 대비 밀림 4% 이하 (PULLBACK_MAX)
   + 신고가 TOP5와 같은 제외 종목, 관리·경고·정지 제외
 점수(100): 거래대금 배수 30 · 바닥 기간 20 · 수급(최근 20일 외국인·기관 순매수일) 20 · 업종 동반 15 · 밀림 15
 """
@@ -45,13 +45,14 @@ CFG = dict(
     BASE_MIN_DAYS=_env("FC_BASE_MIN_DAYS", 5),   # 바닥 이후 최소 경과일
     BASE_RANGE=_env("FC_BASE_RANGE", 25.0),      # 바닥 이후 종가 최고/최저 폭 %
     RISE_MIN=_env("FC_RISE_MIN", 10.0),
-    RISE_MAX=_env("FC_RISE_MAX", 30.0),
+    RISE_MAX=_env("FC_RISE_MAX", 20.0),          # 처음 조건 5번(20% 미만)과 맞춤, 상한가 급등주 제외
     FIRST_DAYS=_env("FC_FIRST_DAYS", 5),         # 이 기간 안에
-    FIRST_RISE=_env("FC_FIRST_RISE", 8.0),       # 이만큼 오른 날이 있으면 '첫 양봉' 아님
+    FIRST_RISE=_env("FC_FIRST_RISE", 12.0),      # 이만큼 오른 날이 있으면 '첫 양봉' 아님 (예시: 앞선 +9.6%는 허용, 올릭스 전날 +13.5%는 제외)
     BREAK_MAS=_env("FC_BREAK_MAS", "5,10,20"),
+    PREV_BELOW=_env("FC_PREV_BELOW", 0),         # 1이면 어제 종가가 단기 이평 하나 이상 아래여야 함 (예시 두 개가 어제 이미 위라 기본 끔)
     VAL_AVG_DAYS=_env("FC_VAL_AVG_DAYS", 20),
     VAL_MULT=_env("FC_VAL_MULT", 2.5),
-    PULLBACK_MAX=_env("FC_PULLBACK_MAX", 3.0),
+    PULLBACK_MAX=_env("FC_PULLBACK_MAX", 4.0),   # 예시 올릭스 11/26 밀림 3.4%
     FLOW_DAYS=_env("FC_FLOW_DAYS", 20),
     FLOW_MIN=_env("FC_FLOW_MIN", 0),             # 0이면 수급은 점수에만 반영
     PEER_RISE=_env("FC_PEER_RISE", 3.0),
@@ -124,7 +125,7 @@ def failures(f, cfg=CFG):
         out.append(f"첫양봉아님(최근{f['recent_max_rise']:+.1f}%)")
     if not f["above_mas"]:
         out.append("이평아래")
-    if not f["prev_below"]:
+    if cfg["PREV_BELOW"] and not f["prev_below"]:
         out.append("어제이미이평위")
     if f["val_ratio"] < cfg["VAL_MULT"]:
         out.append(f"대금배수{f['val_ratio']:.1f}")

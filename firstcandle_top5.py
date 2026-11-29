@@ -70,7 +70,8 @@ CFG = dict(
     RES_SPIKE_MIN=_env("FC_RES_SPIKE_MIN", 4.0),  # trend: 전 고점을 만든 날(앞 3일 포함) 거래대금이 20일 평균의 이 배수 이상
     MA120_FALLING=_env("FC_MA120_FALLING", 1),
     BOX_RISE_MAX=_env("FC_BOX_RISE_MAX", 30.0),  # box: 상한가 근처까지 허용 (예시 안랩 11/25)
-    BOX_DROP_MAX=_env("FC_BOX_DROP_MAX", 25.0),  # box: 박스 안 눌림이 이보다 깊으면 제외 (원익홀딩스 32%)   # trend: 120일선이 아직 내려오는 중(긴 하락 뒤 바닥)            # trend: 오늘 종가가 직전 이 기간 최고가(전 고점)를 넘어야 함
+    BOX_DROP_MAX=_env("FC_BOX_DROP_MAX", 40.0),  # box: 박스 안 눌림(장중 저가 기준)이 이보다 깊으면 제외 (안랩 35%)
+    BOX_FIRST_RISE=_env("FC_BOX_FIRST_RISE", 15.0),  # box: 최근 5일 안에 이만큼 오른 날이 있으면 첫 캔들 아님 (안랩 앞선 +12.5% 허용)   # trend: 120일선이 아직 내려오는 중(긴 하락 뒤 바닥)            # trend: 오늘 종가가 직전 이 기간 최고가(전 고점)를 넘어야 함
     TREND_LOOK=_env("FC_TREND_LOOK", 5),         # 이평선 기울기: 오늘 값 > TREND_LOOK 거래일 전 값
     EXT_DAYS=_env("FC_EXT_DAYS", 120),           # 과열 제외: 이 기간 최저가 대비
     EXT_MAX=_env("FC_EXT_MAX", 80.0),            # 이 % 넘게 이미 오른 종목은 제외 (사용자 제외 예시: 원익홀딩스 +130% 이상)
@@ -99,7 +100,7 @@ def mode_cfg(mode, cfg=CFG):
     if mode == "box":
         return {**cfg, "TREND": 1, "BOX": 1, "DROP_MIN": 0.0, "RISE_MIN": cfg["TREND_RISE_MIN"],
                 "RISE_MAX": cfg["BOX_RISE_MAX"], "BASE_MIN_DAYS": cfg["TREND_BASE_MIN_DAYS"],
-                "MA120_FALLING": 0, "EXT_MAX": 1e9, "SPIKE_MAX": 999}
+                "MA120_FALLING": 0, "EXT_MAX": 1e9, "SPIKE_MAX": 999, "FIRST_RISE": cfg["BOX_FIRST_RISE"]}
     return cfg
 TAG = "FIRSTCANDLE"
 EXAMPLES = k.ROOT / "records" / "firstcandle_examples.csv"
@@ -345,8 +346,9 @@ def learn(days_back=60):
             continue
         f = features(bars, len(bars) - 1)
         mode = (r.get("mode") or "").strip()
-        fails = failures(f, mode_cfg(mode)) if mode else classify(f)[0]
         want = (r.get("label") or "good").strip() != "bad"
+        # 추천 예시는 지정한 종류로, 제외 예시는 모든 종류에서 걸려야 함
+        fails = failures(f, mode_cfg(mode)) if (mode and want) else classify(f)[0]
         (good if want else bad).append(f)
         print(f"[{'추천' if want else '제외'}] {f['name']} {d} 상승{f['rise']:+.1f}% 대금배수{f['val_ratio']} 이평기울기{f['slopes']} "
               f"저점대비+{f['ext_low']}% 120일선{f['ma120_gap']:+}% 급등{f['spikes']}회 저항돌파{f['res']} 전고점{f['res_age']}일전·거래{f['res_spike']}배 120일선기울기{f['ma120_slope']}% 정배열{f['aligned']} 고점{f['peak_date']}→저점{f['bottom_date']} {f['bottom']:,.0f} "

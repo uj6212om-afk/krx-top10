@@ -325,10 +325,10 @@ def simulate(bars, t, stop, target, hold, cost=0.25):
     return (bars[t + hold]["close"] / entry - 1) * 100 - cost, hold
 
 
-def classify(f):
+def classify(f, modes=None):
     """(걸린 조건, 통과한 종류). 여러 종류 중 하나라도 통과하면 통과. 못 하면 걸린 게 가장 적은 종류의 사유."""
     best = None
-    for m in MODES:
+    for m in modes or MODES:
         fails = failures(f, mode_cfg(m))
         if not fails:
             return [], m
@@ -513,7 +513,8 @@ def learn(days_back=60, bt_days=110):
         label = (r.get("label") or "good").strip()
         want = label != "bad"
         # 추천 예시는 지정한 종류로, 제외 예시는 모든 종류에서 걸려야 함
-        fails = failures(f, mode_cfg(mode)) if (mode and want) else classify(f)[0]
+        # 제외 예시는 아직 문자에 안 쓰는 longbox 유형에서도 걸려야 함
+        fails = failures(f, mode_cfg(mode)) if (mode and want) else classify(f, list(dict.fromkeys(MODES + ["longbox"])))[0]
         if label in ("shape", "probe"):
             # 모양 예시: 시총·대금 기준 때문에 추천은 안 되지만, 차트 모양은 가산점 비교에 씀
             pts, like, sim = shape_match(f, refs, code, d)
@@ -631,6 +632,22 @@ def lb_study(prices, latest, n_sessions=800):
         res = [o[0] for b, t, f in sub if (o := simulate(b, t, plan(f)[0], 1e18, 20))]
         if res:
             print(f"  [{label}] 20일 손절만: 평균{sum(res) / len(res):+.1f}% 승률{sum(x > 0 for x in res) / len(res) * 100:.0f}%({len(res)})")
+    print("  ----- 추가 조건별 (20일 보유, 손절만 / 그냥 보유) -----")
+    subsets = (("전체", lambda f: True), ("시총 1조 이상", lambda f: f["cap"] >= 1e12), ("시총 5천억 이상", lambda f: f["cap"] >= 5e11),
+               ("대금배수 2~5배", lambda f: f["val_ratio"] < 5), ("돌파폭 5% 이하", lambda f: f["lb_break"] <= 5),
+               ("박스 40일 이상", lambda f: f["hc_age"] >= 40), ("120일선 상승", lambda f: (f["ma120_slope"] or 0) > 0),
+               ("5개 이평 정배열", lambda f: f["aligned"]), ("20일선 위 15% 이하", lambda f: f["ma20_gap"] <= 15),
+               ("시총1조+돌파5%이하", lambda f: f["cap"] >= 1e12 and f["lb_break"] <= 5),
+               ("시총1조+120일선상승", lambda f: f["cap"] >= 1e12 and (f["ma120_slope"] or 0) > 0),
+               ("시총5천억+박스40일+20일선15%이하", lambda f: f["cap"] >= 5e11 and f["hc_age"] >= 40 and f["ma20_gap"] <= 15))
+    for label, cond in subsets:
+        sub = [(b, t, f) for b, t, f in sigs if cond(f)]
+        r1 = [o[0] for b, t, f in sub if (o := simulate(b, t, plan(f)[0], 1e18, 20))]
+        r2 = [o[0] for b, t, f in sub if (o := simulate(b, t, 0, 1e18, 20))]
+        if r1:
+            med = sorted(r2)[len(r2) // 2]
+            print(f"  [{label}] {len(sub)}건 하루{len(sub) / max(1, len(days)):.1f} | 손절만 평균{sum(r1) / len(r1):+.1f}% 승률{sum(x > 0 for x in r1) / len(r1) * 100:.0f}% "
+                  f"| 그냥보유 평균{sum(r2) / len(r2):+.1f}% 중앙{med:+.1f}% 승률{sum(x > 0 for x in r2) / len(r2) * 100:.0f}%")
     print("최근 신호 30건:")
     for b, t, f in sorted(sigs, key=lambda x: x[0][x[1]]["d"])[-30:]:
         o = simulate(b, t, plan(f)[0], 1e18, 20)

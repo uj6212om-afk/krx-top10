@@ -303,7 +303,8 @@ def score(x, cfg=CFG):
 # ───────────── 차트 모양 닮음 (예시 기반 가산점, 거르는 기준은 그대로) ─────────────
 # 특징값 이름, 비교 눈금 (이만큼 차이 나면 거리 1)
 SHAPE_KEYS = (("rise", 5), ("val_ratio", 0), ("ext_low", 30), ("ma120_gap", 15), ("slope20", 3), ("slope60", 3),
-              ("drop", 10), ("base_range", 10), ("pullback", 2), ("res60", 8), ("spikes", 2), ("ma_gap", 6))
+              ("drop", 10), ("base_range", 10), ("pullback", 2), ("res60", 8), ("spikes", 2), ("ma_gap", 6),
+              ("res_age", 15), ("res_spike", 0))
 
 
 def shape_vec(f):

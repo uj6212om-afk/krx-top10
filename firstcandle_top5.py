@@ -120,6 +120,9 @@ def mode_cfg(mode, cfg=CFG):
                 "FIRST_RISE": 1e9, "EXT_MAX": cfg["RECOV_EXT_MAX"], "SPIKE_MAX": 6}
     return cfg
 TAG = "FIRSTCANDLE"
+if (_lb := _env("FC_LOOKBACK", 0)):
+    k.LOOKBACK_DAYS = max(k.LOOKBACK_DAYS, _lb)   # 오래된 예시 차트 검증용
+
 EXAMPLES = k.ROOT / "records" / "firstcandle_examples.csv"
 
 
@@ -536,6 +539,40 @@ def learn(days_back=60, bt_days=110):
               + f" | 모양{sm[0]:+.0f}점 닮음:{sm[1]}({sm[2]})")
 
 
+def probe(path):
+    """차트 예시(이름, 선 가격) 주변 일봉을 표로 출력: 손가락 구간 찾기용."""
+    rows = [r for r in csv.DictReader(open(path, encoding="utf-8-sig")) if r.get("name")]
+    end = k.previous_session(dt.datetime.now(KST).date())
+    prices, latest = k.load_prices(end, False)
+    log(f"자료 범위: {min(min(v) for v in prices.values())} ~ {latest}")
+    for r in rows:
+        name, level = r["name"].strip(), float(r.get("level") or 0)
+        cands = [c for c, recs in prices.items() if str(recs[max(recs)].get("ISU_NM", "")).strip() == name]
+        if not cands:
+            print(f"\n### {name}: 종목 못 찾음"); continue
+        c = cands[0]
+        bars = rb.bars_of(prices[c], latest)
+        closes = [b["close"] for b in bars]
+        def ma(n, t): return sum(closes[t - n + 1:t + 1]) / n if t >= n - 1 else None
+        first = next((t for t in range(1, len(bars)) if level and closes[t] > level and closes[t - 1] <= level and t > 130), None)
+        print(f"\n### {name}({c}) 선 {level:,.0f} 첫 돌파 {bars[first]['d'] if first else '없음'} (자료 {bars[0]['d']}~)")
+        if first is None:
+            continue
+        for t in range(max(121, first - 6), min(len(bars), first + 12)):
+            b = bars[t]
+            m = {n: ma(n, t) for n in (5, 10, 20, 60, 120)}
+            order = "".join(">" if (m[a] and m[b2] and m[a] > m[b2]) else "<" for a, b2 in ((5, 10), (10, 20), (20, 60), (60, 120)))
+            hi = {n: max(x["high"] for x in bars[t - n:t]) for n in (60, 120)}
+            age120 = t - max(i for i in range(t - 120, t) if bars[i]["high"] == hi[120])
+            vals = [x["val"] for x in bars[t - 20:t]]
+            vr = b["val"] / (sum(vals) / 20) if sum(vals) else 0
+            m60o = ma(60, t - 20)
+            print(f"{b['d']} 종가{b['close']:>10,.0f} {(b['close'] / bars[t - 1]['close'] - 1) * 100:+5.1f}% 대금{b['val'] / 1e8:6,.0f}억 {vr:4.1f}배 "
+                  f"이평순서5{order} 60일선기울기{(m[60] / m60o - 1) * 100 if m60o else 0:+5.1f}% 20일선위{(b['close'] / m[20] - 1) * 100:+5.1f}% "
+                  f"60일고가{(b['close'] / hi[60] - 1) * 100:+5.1f}% 120일고가{(b['close'] / hi[120] - 1) * 100:+5.1f}%(고가{age120}일전) "
+                  f"120일폭{(hi[120] / min(x['low'] for x in bars[t - 120:t]) - 1) * 100:4.0f}%" + ("  ◀선 첫 돌파" if t == first else ""))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--send", action="store_true")
@@ -546,8 +583,11 @@ def main():
     ap.add_argument("--late", action="store_true")
     ap.add_argument("--explain", action="store_true", help="상승 종목마다 걸린 조건 출력")
     ap.add_argument("--learn", action="store_true", help="예시 파일로 특징값·기준 제안·최근 신호 수 출력")
+    ap.add_argument("--probe", help="차트 예시 CSV(name,level) 주변 일봉 표")
     args = ap.parse_args()
     log("설정:", ", ".join(f"{a}={b}" for a, b in CFG.items()))
+    if args.probe or os.getenv("FC_PROBE"):
+        return probe(args.probe or os.getenv("FC_PROBE"))
     if args.learn:
         return learn()
 

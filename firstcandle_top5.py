@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime as dt
+import math
 import os
 import sys
 from collections import Counter
@@ -94,6 +95,8 @@ CFG = dict(
     R_MULT=_env("FC_R_MULT", 2.0),               # 목표: 매수가 + 손절폭 × 이 배수
     HOLD=_env("FC_HOLD", "base:1,trend:5,box:5,recovery:10"),  # 유형별 최대 보유일 (11/29 과거 시험: 바닥형은 다음날이 가장 나았고 3일 이상 들면 평균 손실, 회복돌파형은 10일 평균 +2.1%(6건). 추세·박스는 표본 2~3건이라 임시 5일)
     TOP_N=_env("FC_TOP_N", 5),
+    SHAPE_PTS=_env("FC_SHAPE_PTS", 20.0),   # 예시 차트 닮음 가산점 최대 (0이면 끔)
+    SHAPE_SHOW=_env("FC_SHAPE_SHOW", 0.3),  # 이 이상 닮으면 문자에 "닮은 차트" 표시
     SEND_AT=_env("FC_SEND_AT", "15:10"),
     SEND_EMPTY=_env("FC_SEND_EMPTY", 1),
 )
@@ -296,6 +299,54 @@ def score(x, cfg=CFG):
     return round(s, 1)
 
 
+
+# ───────────── 차트 모양 닮음 (예시 기반 가산점, 거르는 기준은 그대로) ─────────────
+# 특징값 이름, 비교 눈금 (이만큼 차이 나면 거리 1)
+SHAPE_KEYS = (("rise", 5), ("val_ratio", 0), ("ext_low", 30), ("ma120_gap", 15), ("slope20", 3), ("slope60", 3),
+              ("drop", 10), ("base_range", 10), ("pullback", 2), ("res60", 8), ("spikes", 2), ("ma_gap", 6))
+
+
+def shape_vec(f):
+    g = {**f, "slope20": f["slopes"].get(20, 0), "slope60": f["slopes"].get(60, 0), "res60": f["res"].get(60, 0)}
+    v = []
+    for key, sc in SHAPE_KEYS:
+        x = g.get(key)
+        x = 0.0 if x is None else float(x)
+        v.append(math.log(max(x, 0.1)) / 0.5 if sc == 0 else x / sc)   # 대금배수는 로그 눈금
+    return v
+
+
+def shape_refs(prices):
+    """예시 파일의 추천·모양·제외 예시를 특징 벡터로. 반환: [(이름, 날짜, 좋음여부, 벡터)]"""
+    refs = []
+    for r in load_examples():
+        code, d = r["code"].strip().zfill(6), dt.date.fromisoformat(r["date"])
+        label = (r.get("label") or "good").strip()
+        if label == "probe" or code not in prices:
+            continue
+        bars = rb.bars_of(prices[code], d)
+        if not bars or bars[-1]["d"] != d or not (f := features(bars, len(bars) - 1)):
+            continue
+        refs.append((r.get("name") or f["name"], d, label != "bad", shape_vec(f), code))
+    return refs
+
+
+def shape_match(f, refs, code=None, day=None):
+    """(가산점, 가장 닮은 좋은 예시 이름, 닮음 0~1). 좋은 예시를 닮을수록 +, 제외 예시를 닮을수록 -."""
+    if not refs or not CFG["SHAPE_PTS"]:
+        return 0.0, "", 0.0
+    v = shape_vec(f)
+    best = {True: (0.0, ""), False: (0.0, "")}
+    for name, d, good, rv, rc in refs:
+        if rc == code and d == day:
+            continue
+        dist = math.sqrt(sum((a - b) ** 2 for a, b in zip(v, rv)) / len(v))
+        sim = math.exp(-dist ** 2)
+        if sim > best[good][0]:
+            best[good] = (sim, name)
+    pts = CFG["SHAPE_PTS"] * (best[True][0] - best[False][0])
+    return round(pts, 1), best[True][1], round(best[True][0], 2)
+
 # ───────────── 선정 ─────────────
 def scan(today, intraday, prices, codes, base_day, kis, sectors, show=False):
     if intraday:
@@ -337,6 +388,7 @@ def scan(today, intraday, prices, codes, base_day, kis, sectors, show=False):
                   + (", ".join(fails) or "모두 통과"))
         print("====================")
     log(f"가격 조건 통과 {len(cands)}종목: " + ", ".join(x["name"] for x in cands))
+    refs = shape_refs(prices)
     rows = []
     for x in cands:
         fd = None
@@ -351,7 +403,8 @@ def scan(today, intraday, prices, codes, base_day, kis, sectors, show=False):
             log(f"  수급 부족으로 제외: {x['name']}")
             continue
         x["sector"], x["peers"], x["sector_avg"] = nh.sector_peers(x["code"], sectors, rises, CFG)
-        x["score"] = score(x)
+        x["shape_pts"], x["like"], x["like_sim"] = shape_match(x, refs, x["code"], day)
+        x["score"] = round(score(x) + x["shape_pts"], 1)
         x["stop"], x["target"] = plan(x)
         x["hold"] = HOLD.get(x["kind"], 5)
         rows.append(x)
@@ -375,6 +428,7 @@ def build_message(rows, day, intraday):
         lines += ["", f"{j}. {x['name']} {x['score']:.0f}점 ({MODE_NAME[x['kind']]})",
                   f"  {x['price']:,.0f}원 {x['rise']:+.1f}% 고가대비-{x['pullback']:.1f}%",
                   f"  대금{x['value'] / 1e8:,.0f}억({x['val_ratio']:.1f}배) {flow}",
+                  *([f"  닮은 차트: {x['like']}"] if x.get("like") and x.get("like_sim", 0) >= CFG["SHAPE_SHOW"] else []),
                   f"  손절 {k_round(x['stop']):,.0f} / 목표 {k_round(x['target']):,.0f} / 최대 {x['hold']}일 보유"]
     lines += ["", "※ 탐색용, 투자 판단은 본인 책임"]
     return "\n".join(lines)
@@ -397,6 +451,7 @@ def learn(days_back=60, bt_days=110):
     end = k.previous_session(dt.datetime.now(KST).date())
     prices, latest = k.load_prices(max(end, last), False)
     good, bad = [], []
+    refs = shape_refs(prices)
     print("\n===== 예시 특징값 =====")
     for r in ex:
         code, d = r["code"].strip().zfill(6), dt.date.fromisoformat(r["date"])
@@ -406,9 +461,16 @@ def learn(days_back=60, bt_days=110):
             continue
         f = features(bars, len(bars) - 1)
         mode = (r.get("mode") or "").strip()
-        want = (r.get("label") or "good").strip() != "bad"
+        label = (r.get("label") or "good").strip()
+        want = label != "bad"
         # 추천 예시는 지정한 종류로, 제외 예시는 모든 종류에서 걸려야 함
         fails = failures(f, mode_cfg(mode)) if (mode and want) else classify(f)[0]
+        if label in ("shape", "probe"):
+            # 모양 예시: 시총·대금 기준 때문에 추천은 안 되지만, 차트 모양은 가산점 비교에 씀
+            pts, like, sim = shape_match(f, refs, code, d)
+            print(f"[모양] {f['name']} {d} 상승{f['rise']:+.1f}% 대금{f['value'] / 1e8:,.0f}억 시총{f['cap'] / 1e8:,.0f}억 → 걸림: "
+                  + (", ".join(fails) or "없음") + f" | 닮은 좋은 예시 {like}({sim})")
+            continue
         (good if want else bad).append(f)
         print(f"[{'추천' if want else '제외'}] {f['name']} {d} 상승{f['rise']:+.1f}% 대금배수{f['val_ratio']} 이평기울기{f['slopes']} "
               f"저점대비+{f['ext_low']}% 120일선{f['ma120_gap']:+}% 급등{f['spikes']}회 저항돌파{f['res']} 전고점{f['res_age']}일전·거래{f['res_spike']}배 120일선기울기{f['ma120_slope']}% 정배열{f['aligned']} 고점{f['peak_date']}→저점{f['bottom_date']} {f['bottom']:,.0f} 최근등락{f['recent']} 150일하락{f['dec']}%·바닥{f['bot_age']}일전 "
@@ -437,7 +499,7 @@ def learn(days_back=60, bt_days=110):
         for d in sessions:
             if d in idx and (f := features(bars, idx[d])) and not (cl := classify(f))[0]:
                 per_day[d] += 1
-                hits.append((d, f["name"], f["rise"], f["val_ratio"], f["drop"], f["slopes"], cl[1]))
+                hits.append((d, f["name"], f["rise"], f["val_ratio"], f["drop"], f["slopes"], cl[1], shape_match(f, refs, c, d)))
     # 과거 시험: 신호일 종가 매수, 손절·목표·보유일
     bt = {}
     for c, r in prices.items():
@@ -449,9 +511,10 @@ def learn(days_back=60, bt_days=110):
         for d in bt_sessions:
             if d in idx and (f := features(bars, idx[d])) and not (cl := classify(f))[0]:
                 bt.setdefault(cl[1], []).append((bars, idx[d], f))
+                bt.setdefault("닮음+" if shape_match(f, refs, c, d)[0] > 0 else "닮음-", []).append((bars, idx[d], f))
     print(f"\n===== 과거 시험 (최근 {len(bt_sessions)}거래일 신호, 신호일 종가 매수, 비용 0.25%) =====")
     for kind, sigs in sorted(bt.items()):
-        print(f"[{MODE_NAME[kind]}] 신호 {len(sigs)}건")
+        print(f"[{MODE_NAME.get(kind, kind)}] 신호 {len(sigs)}건")
         for rm in (1.5, 2.0, 3.0):
             cells = []
             for hold in (1, 3, 5, 10):
@@ -467,8 +530,9 @@ def learn(days_back=60, bt_days=110):
     print(f"\n최근 {n}거래일 신호: 총 {sum(per_day.values())}건, 신호 있는 날 {len(per_day)}일 "
           f"(하루 평균 {sum(per_day.values()) / n:.1f}건)")
     print("종류별:", dict(Counter(h[6] for h in hits)))
-    for d, name, rise, vr, drop, sl, kind in sorted(hits, key=lambda h: h[0])[-40:]:
-        print(f"  {d} [{MODE_NAME[kind]}] {name} {rise:+.1f}% 대금{vr}배 고점-{drop:.0f}% 이평기울기 " + " ".join(f"{n}일{v:+.1f}%" for n, v in sl.items()))
+    for d, name, rise, vr, drop, sl, kind, sm in sorted(hits, key=lambda h: h[0])[-40:]:
+        print(f"  {d} [{MODE_NAME[kind]}] {name} {rise:+.1f}% 대금{vr}배 고점-{drop:.0f}% 이평기울기 " + " ".join(f"{n}일{v:+.1f}%" for n, v in sl.items())
+              + f" | 모양{sm[0]:+.0f}점 닮음:{sm[1]}({sm[2]})")
 
 
 def main():

@@ -93,8 +93,18 @@ CFG = dict(
     PEER_RISE=_env("FC_PEER_RISE", 3.0),
     STOP_MAX=_env("FC_STOP_MAX", 7.0),           # 손절: 양봉 몸통 중간값, 단 매수가 대비 최대 -7%
     R_MULT=_env("FC_R_MULT", 2.0),               # 목표: 매수가 + 손절폭 × 이 배수
-    HOLD=_env("FC_HOLD", "base:1,trend:5,box:5,recovery:10"),  # 유형별 최대 보유일 (11/29 과거 시험: 바닥형은 다음날이 가장 나았고 3일 이상 들면 평균 손실, 회복돌파형은 10일 평균 +2.1%(6건). 추세·박스는 표본 2~3건이라 임시 5일)
+    HOLD=_env("FC_HOLD", "base:1,trend:5,box:5,recovery:10,longbox:20"),  # 유형별 최대 보유일 (11/29 과거 시험: 바닥형은 다음날이 가장 나았고 3일 이상 들면 평균 손실, 회복돌파형은 10일 평균 +2.1%(6건). 추세·박스는 표본 2~3건이라 임시 5일)
     TOP_N=_env("FC_TOP_N", 5),
+    # longbox = 장기 박스(몇 달 횡보) 상단을 거래 늘며 처음 돌파 + 이평 정배열 (손가락 예시: 삼현·SK스퀘어·현대차·LG전자·NAVER)
+    LB_DAYS=_env("FC_LB_DAYS", 120),          # 이 기간 종가 최고가(박스 상단)를 돌파
+    LB_AGE_MIN=_env("FC_LB_AGE_MIN", 10),     # 박스 상단 종가가 이만큼 전 (계속 신고가 행진 중인 종목 제외)
+    LB_RISE_MIN=_env("FC_LB_RISE_MIN", 3.0),
+    LB_RISE_MAX=_env("FC_LB_RISE_MAX", 30.0),
+    LB_VAL_MULT=_env("FC_LB_VAL_MULT", 2.0),  # 거래대금 20일 평균 대비
+    LB_MA60_MIN=_env("FC_LB_MA60_MIN", -1.5), # 60일선 20일 변화율 최소 % (평평하거나 오르는 중)
+    LB_BASE_RANGE=_env("FC_LB_BASE_RANGE", 60.0),  # 돌파 전 60일 종가 폭 최대 % (횡보였는지)
+    LB_STOP_MAX=_env("FC_LB_STOP_MAX", 8.0),  # 손절: 박스 상단 -2% 와 -8% 중 가까운 쪽
+    LB_R_MULT=_env("FC_LB_R_MULT", 2.0),
     SHAPE_PTS=_env("FC_SHAPE_PTS", 10.0),   # 예시 차트 닮음 가산점 최대 (0이면 끔, 과거 시험상 효과 불확실해 작게)
     SHAPE_SHOW=_env("FC_SHAPE_SHOW", 0.3),  # 이 이상 닮으면 문자에 "닮은 차트" 표시
     SEND_AT=_env("FC_SEND_AT", "15:10"),
@@ -104,7 +114,7 @@ BREAK = [int(x) for x in CFG["BREAK_MAS"].split(",")]
 TREND_MAS = [int(x) for x in CFG["TREND_MAS"].split(",")]
 MODES = [m.strip() for m in CFG["MODES"].split(",") if m.strip()]
 HOLD = {a: int(b) for a, b in (x.split(":") for x in CFG["HOLD"].split(","))}
-MODE_NAME = {"base": "바닥", "trend": "추세돌파", "box": "박스돌파", "recovery": "회복돌파"}
+MODE_NAME = {"base": "바닥", "trend": "추세돌파", "box": "박스돌파", "recovery": "회복돌파", "longbox": "장기박스돌파"}
 
 
 def mode_cfg(mode, cfg=CFG):
@@ -118,6 +128,8 @@ def mode_cfg(mode, cfg=CFG):
     if mode == "recovery":
         return {**cfg, "RECOV": 1, "DROP_MIN": 0.0, "BASE_MIN_DAYS": 0, "BASE_RANGE": 1e9, "NO_OVER_BASE": 1,
                 "FIRST_RISE": 1e9, "EXT_MAX": cfg["RECOV_EXT_MAX"], "SPIKE_MAX": 6}
+    if mode == "longbox":
+        return {**cfg, "LONGBOX": 1}
     return cfg
 TAG = "FIRSTCANDLE"
 if (_lb := _env("FC_LOOKBACK", 0)):
@@ -166,7 +178,21 @@ def features(bars, t, cfg=CFG):
     li = min(range(len(dw)), key=lambda i: dw[i]["low"] or dw[i]["close"])
     ma120_now = sum(closes[-120:]) / 120 if len(closes) >= 120 else None
     ma120_old = sum(closes[-140:-20]) / 120 if len(closes) >= 140 else None
+    lb = cfg["LB_DAYS"]
+    if t >= lb + 1:
+        pc = closes[t - lb:t]
+        hc = max(pc)
+        hc_age = lb - max(i for i, c in enumerate(pc) if c == hc)
+        b60 = closes[t - 60:t]
+        _ma = lambda n, e=t + 1: sum(closes[e - n:e]) / n
+        lbf = dict(hc=hc, hc_age=hc_age, lb_break=round((price / hc - 1) * 100, 1),
+                   lb_base=round((max(b60) / min(b60) - 1) * 100, 1),
+                   ma60_slope=round((_ma(60) / _ma(60, t - 19) - 1) * 100, 1) if t >= 80 else None,
+                   aligned4=_ma(5) > _ma(10) > _ma(20) > _ma(60), ma20_gap=round((price / _ma(20) - 1) * 100, 1))
+    else:
+        lbf = dict(hc=None, hc_age=0, lb_break=-99.0, lb_base=999.0, ma60_slope=None, aligned4=False, ma20_gap=0.0)
     return dict(
+        **lbf,
         res={n: round((price / v - 1) * 100, 1) for n, v in res.items()},
         dec=round((1 - (dw[li]["low"] or dw[li]["close"]) / dw[di]["high"]) * 100, 1) if di < li else 0.0,
         bot_age=len(dw) - li,
@@ -202,6 +228,22 @@ def failures(f, cfg=CFG):
         out.append(f"시총{f['cap'] / 1e8:,.0f}억")
     if f["value"] < cfg["MIN_VALUE"] * 1e8:
         out.append(f"대금{f['value'] / 1e8:,.0f}억")
+    if cfg.get("LONGBOX"):
+        if f["lb_break"] <= 0:
+            out.append(f"박스상단미돌파({cfg['LB_DAYS']}일종가고점{f['lb_break']:+.1f}%)")
+        if f["hc_age"] < cfg["LB_AGE_MIN"]:
+            out.append(f"박스아님(고점{f['hc_age']}일전)")
+        if not cfg["LB_RISE_MIN"] <= f["rise"] <= cfg["LB_RISE_MAX"]:
+            out.append(f"상승{f['rise']:+.1f}%")
+        if f["val_ratio"] < cfg["LB_VAL_MULT"]:
+            out.append(f"대금배수{f['val_ratio']:.1f}")
+        if not f["aligned4"]:
+            out.append("정배열아님")
+        if f["ma60_slope"] is None or f["ma60_slope"] < cfg["LB_MA60_MIN"]:
+            out.append(f"60일선하락({f['ma60_slope']}%)")
+        if f["lb_base"] > cfg["LB_BASE_RANGE"]:
+            out.append(f"횡보아님(60일폭{f['lb_base']:.0f}%)")
+        return out
     if f["drop"] < cfg["DROP_MIN"]:
         out.append(f"하락{f['drop']:.0f}%")
     if f["base_days"] < cfg["BASE_MIN_DAYS"]:
@@ -259,6 +301,9 @@ def failures(f, cfg=CFG):
 def plan(f, cfg=CFG):
     """(손절가, 목표가). 손절 = 오늘 양봉 몸통 중간(시가·현재가 평균), 최대 -STOP_MAX%."""
     price = f["price"]
+    if f.get("kind") == "longbox":
+        stop = min(max(f["hc"] * 0.98, price * (1 - cfg["LB_STOP_MAX"] / 100)), price * 0.97)
+        return stop, price + cfg["LB_R_MULT"] * (price - stop)
     stop = max((f["open"] + price) / 2, price * (1 - cfg["STOP_MAX"] / 100))
     stop = min(stop, price * 0.98)
     return stop, price + cfg["R_MULT"] * (price - stop)
@@ -537,6 +582,60 @@ def learn(days_back=60, bt_days=110):
     for d, name, rise, vr, drop, sl, kind, sm in sorted(hits, key=lambda h: h[0])[-40:]:
         print(f"  {d} [{MODE_NAME[kind]}] {name} {rise:+.1f}% 대금{vr}배 고점-{drop:.0f}% 이평기울기 " + " ".join(f"{n}일{v:+.1f}%" for n, v in sl.items())
               + f" | 모양{sm[0]:+.0f}점 닮음:{sm[1]}({sm[2]})")
+    lb_study(prices, latest)
+
+
+def lb_study(prices, latest, n_sessions=800):
+    """장기박스돌파(longbox) 과거 시험: 신호일 종가 매수, 여러 손절·보유일 조합."""
+    cfg = mode_cfg("longbox")
+    lb = cfg["LB_DAYS"]
+    sigs = []
+    for c, r in prices.items():
+        last_rec = r.get(latest) or r[max(r)]
+        if k.is_excluded_section(last_rec) or not k.is_common_stock(str(last_rec.get("ISU_NM", "")), c):
+            continue
+        bars = rb.bars_of(r, latest)
+        cl = [b["close"] for b in bars]
+        for t in range(max(lb + 1, len(bars) - n_sessions), len(bars)):
+            if cl[t] <= cl[t - 1] * (1 + cfg["LB_RISE_MIN"] / 100) or cl[t] <= max(cl[t - lb:t]):
+                continue
+            if bars[t]["val"] < cfg["MIN_VALUE"] * 1e8:
+                continue
+            f = features(bars, t)
+            if f and not failures(f, cfg):
+                sigs.append((bars, t, {**f, "kind": "longbox", "code": c}))
+    print(f"\n===== 장기박스돌파 과거 시험: 최근 {n_sessions}거래일, 신호 {len(sigs)}건 (신호일 종가 매수, 비용 0.25%) =====")
+    if not sigs:
+        return
+    days = sorted({b[t]["d"] for b, t, f in sigs})
+    print(f"기간 {days[0]} ~ {days[-1]}, 신호 있는 날 {len(days)}일")
+    def run(label, fn):
+        cells = []
+        for hold in (5, 10, 20, 40):
+            res = [o[0] for b, t, f in sigs if (o := fn(b, t, f, hold))]
+            if res:
+                srt = sorted(res)
+                cells.append(f"{hold}일 평균{sum(res) / len(res):+.1f}% 중앙{srt[len(srt) // 2]:+.1f}% 승률{sum(x > 0 for x in res) / len(res) * 100:.0f}%({len(res)})")
+        print(f"  {label}: " + " | ".join(cells))
+    for rm in (2.0, 3.0):
+        run(f"손절 박스상단-2%(최대-8%)·목표 손절폭×{rm:.0f}",
+            lambda b, t, f, h, rm=rm: simulate(b, t, *(lambda st: (st, f["price"] + rm * (f["price"] - st)))(plan(f)[0]), h))
+    run("손절만(박스상단-2%·최대-8%), 목표 없음", lambda b, t, f, h: simulate(b, t, plan(f)[0], 1e18, h))
+    run("손절 -10%만, 목표 없음", lambda b, t, f, h: simulate(b, t, f["price"] * 0.9, 1e18, h))
+    run("그냥 보유 (손절·목표 없음)", lambda b, t, f, h: simulate(b, t, 0, 1e18, h))
+    # 연도별·상승률별
+    for label, cond in (("2024년", lambda f, d: d.year == 2024), ("2025년", lambda f, d: d.year == 2025), ("2026년", lambda f, d: d.year == 2026),
+                        ("상승 3~10%", lambda f, d: f["rise"] < 10), ("상승 10% 이상", lambda f, d: f["rise"] >= 10),
+                        ("대금 5배 이상", lambda f, d: f["val_ratio"] >= 5)):
+        sub = [(b, t, f) for b, t, f in sigs if cond(f, b[t]["d"])]
+        res = [o[0] for b, t, f in sub if (o := simulate(b, t, plan(f)[0], 1e18, 20))]
+        if res:
+            print(f"  [{label}] 20일 손절만: 평균{sum(res) / len(res):+.1f}% 승률{sum(x > 0 for x in res) / len(res) * 100:.0f}%({len(res)})")
+    print("최근 신호 30건:")
+    for b, t, f in sorted(sigs, key=lambda x: x[0][x[1]]["d"])[-30:]:
+        o = simulate(b, t, plan(f)[0], 1e18, 20)
+        print(f"  {b[t]['d']} {f['name']} {f['rise']:+.1f}% 대금{f['val_ratio']}배 박스{f['hc_age']}일 돌파{f['lb_break']:+.1f}% "
+              f"→ 20일 {'%+.1f%%' % o[0] if o else '진행중'}")
 
 
 def probe(path):

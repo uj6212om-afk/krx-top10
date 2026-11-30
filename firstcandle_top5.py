@@ -525,7 +525,7 @@ def learn(days_back=60, bt_days=110):
         print(f"[{'추천' if want else '제외'}] {f['name']} {d} 상승{f['rise']:+.1f}% 대금배수{f['val_ratio']} 이평기울기{f['slopes']} "
               f"저점대비+{f['ext_low']}% 120일선{f['ma120_gap']:+}% 급등{f['spikes']}회 저항돌파{f['res']} 전고점{f['res_age']}일전·거래{f['res_spike']}배 120일선기울기{f['ma120_slope']}% 정배열{f['aligned']} 고점{f['peak_date']}→저점{f['bottom_date']} {f['bottom']:,.0f} 최근등락{f['recent']} 150일하락{f['dec']}%·바닥{f['bot_age']}일전 "
               f"하락{f['drop']}% 바닥{f['base_days']}일 폭{f['base_range']}% 최근최대{f['recent_max_rise']:+.1f}% "
-              f"이평위{f['ma_gap']:+.1f}% 밀림{f['pullback']}% → "
+              f"이평위{f['ma_gap']:+.1f}% 밀림{f['pullback']}% 박스{f['hc_age']}일·돌파{f['lb_break']:+.1f}%·60일폭{f['lb_base']}%·60일선{f['ma60_slope']}%·시총{f['cap'] / 1e8:,.0f}억 → "
               + ("통과" if not fails else "걸림: " + ", ".join(fails))
               + ("  ← 기대와 다름" if bool(fails) == want else ""))
     if good:

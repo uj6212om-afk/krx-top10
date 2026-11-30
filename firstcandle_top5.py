@@ -97,7 +97,8 @@ CFG = dict(
     TOP_N=_env("FC_TOP_N", 5),
     # longbox = 장기 박스(몇 달 횡보) 상단을 거래 늘며 처음 돌파 + 이평 정배열 (손가락 예시: 삼현·SK스퀘어·현대차·LG전자·NAVER)
     LB_DAYS=_env("FC_LB_DAYS", 120),          # 이 기간 종가 최고가(박스 상단)를 돌파
-    LB_AGE_MIN=_env("FC_LB_AGE_MIN", 10),     # 박스 상단 종가가 이만큼 전 (계속 신고가 행진 중인 종목 제외)
+    LB_AGE_MIN=_env("FC_LB_AGE_MIN", 15),     # 박스 상단 종가가 이만큼 전 (최근 이미 돌파한 종목 제외: 대한항공 9/22 11일 ✗, 현대차 1/7 19일 ✓)
+    LB_MIN_CAP=_env("FC_LB_MIN_CAP", 5000.0), # 억 원. 과거 시험에서 큰 종목일수록 결과가 나음 (삼현 6,129억 ✓)
     LB_RISE_MIN=_env("FC_LB_RISE_MIN", 3.0),
     LB_RISE_MAX=_env("FC_LB_RISE_MAX", 30.0),
     LB_VAL_MULT=_env("FC_LB_VAL_MULT", 2.0),  # 거래대금 20일 평균 대비
@@ -241,6 +242,8 @@ def failures(f, cfg=CFG):
             out.append("정배열아님")
         if f["ma60_slope"] is None or f["ma60_slope"] < cfg["LB_MA60_MIN"]:
             out.append(f"60일선하락({f['ma60_slope']}%)")
+        if f["cap"] < cfg["LB_MIN_CAP"] * 1e8:
+            out.append(f"박스형시총{f['cap'] / 1e8:,.0f}억")
         if f["lb_base"] > cfg["LB_BASE_RANGE"]:
             out.append(f"횡보아님(60일폭{f['lb_base']:.0f}%)")
         return out

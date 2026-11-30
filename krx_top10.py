@@ -635,6 +635,7 @@ def main():
     ap.add_argument("--date", help="기준일 YYYY-MM-DD (기본: 오늘)")
     ap.add_argument("--intraday", action="store_true", help="장중 현재가로 계산 (한국투자 API 필요)")
     ap.add_argument("--start-at", help="HH:MM (KST)까지 기다렸다가 시작")
+    ap.add_argument("--late", action="store_true", help="15:20이 지나도 발송 (놓친 날 늦게 보내기, 성적 기록 안 남김)")
     args = ap.parse_args()
 
     if args.start_at:
@@ -684,15 +685,20 @@ def main():
     log(status)
     log("결과 파일:", path)
     print("\n===== 문자 내용 =====\n" + msg + "\n====================")
-    if args.send and args.intraday and dt.datetime.now(KST).strftime("%H:%M") > "15:20":
-        log("15:20이 지나 장중 매수에 늦어 발송하지 않습니다.")
+    late = args.intraday and dt.datetime.now(KST).strftime("%H:%M") > "15:20"
+    if args.send and late and not args.late:
+        log("15:20이 지나 장중 매수에 늦어 발송하지 않습니다. (늦게라도 보내려면 --late)")
         sys.exit(2)
+    if late:
+        when = "장 마감 후 가격" if dt.datetime.now(KST).strftime("%H:%M") >= "15:30" else "15:20 이후 가격"
+        msg = msg.replace("\n\n※ 탐색용", f"\n\n※ 정시 발송 누락분, {when} 기준 늦은 발송\n※ 탐색용")
+        print("\n===== 늦은 발송 문자 =====\n" + msg + "\n====================")
     card = scorecard_text(LAST_PRICES, latest) if args.intraday else None
     if card:
         print("\n===== 성적표 =====\n" + card + "\n==================")
     if args.send:
         send_sms(msg, latest, args.force, "INTRA" if args.intraday else "TOP10")
-        if args.intraday:
+        if args.intraday and not late:  # 늦은 발송은 15:02 가격 성적표에 넣지 않음
             record_picks(rows, latest, "intraday")
             if card and latest.weekday() == 4:  # 금요일엔 주간 성적표도 보냄
                 send_sms(card, latest, args.force, "WEEKLY")

@@ -6,6 +6,8 @@ on:
     # 정각·30분을 피하고, 15:03에 별도 예약 작업이 workflow_dispatch(send, start_at=15:05)로도 실행한다.
     # 두 번 돌아도 같은 날짜는 한 번만 보낸다 (sent_records).
     - cron: "47 5 * * 1-5"
+  repository_dispatch:
+    types: [daily-sms]   # Vultr 서버 cron이 평일 14:35 KST에 보냄 (GitHub 예약 실행이 10시간씩 늦어서)
   workflow_dispatch:
     inputs:
       mode:
@@ -86,7 +88,7 @@ jobs:
           RB_MIN_CAP: ${{ vars.RB_MIN_CAP }}
           RB_SEND_EMPTY: ${{ vars.RB_SEND_EMPTY }}
         run: |
-          if [ "${{ github.event_name }}" = "schedule" ]; then
+          if [ "${{ github.event_name }}" != "workflow_dispatch" ]; then   # schedule 또는 Vultr 예약(repository_dispatch)
             # TOP10 문자가 15:02에 한국투자 API를 쓰므로 겹치지 않게 15:05 시작
             python rebound_top3.py --send --start-at 15:05
           else

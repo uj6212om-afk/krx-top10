@@ -6,6 +6,8 @@ on:
     # (TOP10은 15:02, 바닥횡보 TOP3는 15:05에 한국투자 API를 쓰므로 15:06에 조회)
     # GitHub 정기 실행은 늦거나 빠질 수 있다. 같은 날짜는 한 번만 보낸다 (sent_records).
     - cron: "41 5 * * 1-5"
+  repository_dispatch:
+    types: [daily-sms]   # Vultr 서버 cron이 평일 14:35 KST에 보냄 (GitHub 예약 실행이 10시간씩 늦어서)
   workflow_dispatch:
     inputs:
       mode:
@@ -97,7 +99,7 @@ jobs:
           NH_TOP_N: ${{ vars.NH_TOP_N }}
           NH_SEND_EMPTY: ${{ vars.NH_SEND_EMPTY }}
         run: |
-          if [ "${{ github.event_name }}" = "schedule" ]; then
+          if [ "${{ github.event_name }}" != "workflow_dispatch" ]; then   # schedule 또는 Vultr 예약(repository_dispatch)
             python newhigh_top5.py --send --start-at 15:06
           else
             for kv in ${{ inputs.overrides }}; do

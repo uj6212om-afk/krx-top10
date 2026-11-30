@@ -176,3 +176,16 @@ Actions 탭 → "신고가 돌파 TOP5 문자" → Run workflow 에서 send 체�
 
 ## 예시로 계속 배우기
 `records/firstcandle_examples.csv` 에 `code,date,name,label(good/bad),mode,note` 로 추가하고, Actions에서 learn 을 체크해 실행하면 예시별 통과 여부, 기준 제안, 최근 60일 신호, 과거 시험 결과가 나옵니다. 추천 예시는 지정한 종류로, 제외 예시는 모든 종류에서 걸리는지 검사합니다. 이번 실행만 기준을 바꾸려면 overrides 에 `FC_VAL_MULT=2` 처럼 넣습니다.
+
+## Vultr 예약 실행 (문자 자동 발송의 시작 신호)
+
+GitHub 예약 실행(schedule)은 이 저장소에서 매일 10시간쯤 늦게(자정 무렵) 돌아 문자가 나가지 않았다.
+그래서 Vultr 서버의 cron이 평일 14:35 KST에 `repository_dispatch`(`daily-sms`)를 보내
+TOP10·TOP3·신고가 TOP5·첫 양봉 TOP5를 한 번에 시작시킨다. 각 작업은 15:02~15:07까지 기다렸다가 조회·발송한다.
+
+설치 (한 번만):
+1. GitHub → Settings → Developer settings → Fine-grained tokens → 새 토큰: 저장소 `krx-top10`만, 권한 **Contents: Read and write**, 만료 1년
+2. 저장소 Settings → Secrets and variables → Actions → `GH_DISPATCH_TOKEN` 으로 저장
+3. Actions → "Vultr 예약 실행 설치" → action `install` 실행, 이어서 `test` 실행 (발송 없이 접속만 확인)
+
+토큰을 바꾸면 `install`을 다시 실행. 끄려면 `remove`. 서버 기록은 `status`로 확인.

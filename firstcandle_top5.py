@@ -61,7 +61,7 @@ CFG = dict(
     FIRST_RISE=_env("FC_FIRST_RISE", 12.0),      # 이만큼 오른 날이 있으면 '첫 양봉' 아님 (예시: 앞선 +9.6%는 허용, 올릭스 전날 +13.5%는 제외)
     BREAK_MAS=_env("FC_BREAK_MAS", "5,10,20"),
     PREV_BELOW=_env("FC_PREV_BELOW", 0),         # 1이면 어제 종가가 단기 이평 하나 이상 아래여야 함 (예시 두 개가 어제 이미 위라 기본 끔)
-    MODES=_env("FC_MODES", "base,trend,box,recovery"),  # recovery = 긴 하락 바닥 후 회복하며 60일 고가 돌파    # box = 정배열 상승추세 중 박스(전 고점) 돌파        # base = 바닥 첫 양봉, trend = 상승추세 저항 돌파 (둘 중 하나만 통과해도 후보)
+    MODES=_env("FC_MODES", "base,trend,box,recovery,longbox"),  # recovery = 긴 하락 바닥 후 회복하며 60일 고가 돌파    # box = 정배열 상승추세 중 박스(전 고점) 돌파        # base = 바닥 첫 양봉, trend = 상승추세 저항 돌파 (둘 중 하나만 통과해도 후보)
     TREND=0,                                     # 내부용: trend 판정 중일 때 1
     TREND_MAS=_env("FC_TREND_MAS", "20,60"),     # trend: 이 이평선이 모두 오르는 중
     TREND_DROP_MIN=_env("FC_TREND_DROP_MIN", 8.0),  # trend: 고점 → 바닥 최소 하락폭 (얕은 눌림)

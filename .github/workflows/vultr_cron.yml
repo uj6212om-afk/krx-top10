@@ -1,0 +1,62 @@
+name: Vultr 예약 실행 설치
+
+# GitHub 예약 실행(schedule)이 이 저장소에서는 매일 10시간쯤 늦게 돌아서(자정 무렵) 문자가 안 나간다.
+# 그래서 이미 쓰고 있는 Vultr 서버의 cron이 평일 14:35 KST에 repository_dispatch(daily-sms)를 보내
+# TOP10·TOP3·신고가 TOP5·첫 양봉 TOP5를 한 번에 시작시킨다. 각 작업은 정해진 시각까지 기다렸다가 발송한다.
+#
+# 필요한 비밀값: GH_DISPATCH_TOKEN (이 저장소만, Contents: Read and write 권한의 fine-grained 토큰)
+# action: install = 설치·갱신, test = 서버에서 토큰으로 GitHub 접속만 확인(발송 안 함), remove = 제거, status = 상태 보기
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        type: choice
+        options: [install, status, remove, test]
+        default: install
+
+concurrency: vultr-cron
+
+jobs:
+  cron:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Vultr에 설치
+        env:
+          VULTR_SSH_KEY: ${{ secrets.VULTR_SSH_KEY }}
+          VULTR_HOST: ${{ secrets.VULTR_HOST }}
+          VULTR_USER: ${{ secrets.VULTR_USER }}
+          GH_DISPATCH_TOKEN: ${{ secrets.GH_DISPATCH_TOKEN }}
+          ACTION: ${{ inputs.action }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          [ -n "$VULTR_SSH_KEY" ] && [ -n "$VULTR_HOST" ] || { echo "::error::VULTR_SSH_KEY / VULTR_HOST 비밀값이 없습니다"; exit 1; }
+          mkdir -p ~/.ssh && printf '%s\n' "$VULTR_SSH_KEY" > ~/.ssh/vultr_key && chmod 600 ~/.ssh/vultr_key
+          SSH="ssh -i $HOME/.ssh/vultr_key -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 ${VULTR_USER:-root}@$VULTR_HOST"
+
+          if [ "$ACTION" = "install" ]; then
+            [ -n "$GH_DISPATCH_TOKEN" ] || { echo "::error::GH_DISPATCH_TOKEN 비밀값이 없습니다 (README 'Vultr 예약 실행' 참고)"; exit 1; }
+            # 토큰은 표준입력으로만 넘겨 로그·명령줄에 남지 않게 한다
+            printf '%s' "$GH_DISPATCH_TOKEN" | $SSH 'umask 077; mkdir -p ~/krx-cron; cat > ~/krx-cron/token'
+            $SSH "cat > ~/krx-cron/dispatch.sh" <<EOF
+          #!/bin/sh
+          # 평일 14시대(KST)에만 보낸다. 서버 시간대와 상관없이 매시 35분에 불려도 KST로 다시 확인.
+          [ "\$1" = "--now" ] || { [ "\$(TZ=KST-9 date +%u)" -le 5 ] && [ "\$(TZ=KST-9 date +%H)" = "14" ]; } || exit 0
+          code=\$(curl -s -o /tmp/krx-dispatch.out -w '%{http_code}' -X POST \\
+            -H "Authorization: Bearer \$(cat ~/krx-cron/token)" -H "Accept: application/vnd.github+json" \\
+            https://api.github.com/repos/$REPO/dispatches -d '{"event_type":"daily-sms"}')
+          echo "\$(TZ=KST-9 date '+%F %T KST') dispatch \$code \$(head -c 200 /tmp/krx-dispatch.out)" >> ~/krx-cron/log
+          [ "\$code" = "204" ]
+          EOF
+            $SSH 'chmod 700 ~/krx-cron/dispatch.sh; (crontab -l 2>/dev/null | grep -v krx-cron/dispatch.sh; echo "35 * * * * \$HOME/krx-cron/dispatch.sh") | crontab -'
+            echo "설치 완료"
+          elif [ "$ACTION" = "remove" ]; then
+            $SSH '(crontab -l 2>/dev/null | grep -v krx-cron/dispatch.sh) | crontab -; rm -rf ~/krx-cron'
+            echo "제거 완료"
+          elif [ "$ACTION" = "test" ]; then
+            $SSH "code=\$(curl -s -o /dev/null -w '%{http_code}' -H \"Authorization: Bearer \$(cat ~/krx-cron/token)\" https://api.github.com/repos/$REPO); echo \"GitHub 접속 확인: \$code (200이면 정상)\"; [ \"\$code\" = 200 ]"
+          fi
+          echo "----- 서버 상태 -----"
+          $SSH 'echo "서버 시각: $(date) / KST $(TZ=KST-9 date +%H:%M)"; crontab -l 2>/dev/null | grep krx-cron || echo "cron 없음"; tail -5 ~/krx-cron/log 2>/dev/null || true; command -v curl >/dev/null || echo "::warning::curl 없음"'

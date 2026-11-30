@@ -5,6 +5,8 @@ on:
     # 평일 14:44 KST 시작 → 일봉 준비 → 15:07 현재가 조회 → 15:10 발송 (1순위 문자)
     # TOP10 15:02, TOP3 15:05, 신고가 TOP5 15:06 다음에 한국투자 API 사용. 같은 날짜는 한 번만 보냄.
     - cron: "44 5 * * 1-5"
+  repository_dispatch:
+    types: [daily-sms]   # Vultr 서버 cron이 평일 14:35 KST에 보냄 (GitHub 예약 실행이 10시간씩 늦어서)
   workflow_dispatch:
     inputs:
       mode:
@@ -84,7 +86,7 @@ jobs:
           VULTR_HOST: ${{ secrets.VULTR_HOST }}
           VULTR_USER: ${{ secrets.VULTR_USER }}
         run: |
-          if [ "${{ github.event_name }}" = "schedule" ]; then
+          if [ "${{ github.event_name }}" != "workflow_dispatch" ]; then   # schedule 또는 Vultr 예약(repository_dispatch)
             python firstcandle_top5.py --send --start-at 15:07
           else
             for kv in ${{ inputs.overrides }}; do

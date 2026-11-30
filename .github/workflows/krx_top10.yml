@@ -6,6 +6,8 @@ on:
     - cron: "5 5 * * 1-5"    # 평일 14:05 KST
     - cron: "25 5 * * 1-5"   # 평일 14:25 KST
     - cron: "43 5 * * 1-5"   # 평일 14:43 KST (모두 15:02까지 기다렸다가 현재가 조회, 15:10 전후 발송)
+  repository_dispatch:
+    types: [daily-sms]   # Vultr 서버 cron이 평일 14:35 KST에 보냄 (GitHub 예약 실행이 10시간씩 늦어서)
   workflow_dispatch:
     inputs:
       mode:
@@ -63,7 +65,7 @@ jobs:
           VULTR_HOST: ${{ secrets.VULTR_HOST }}
           VULTR_USER: ${{ secrets.VULTR_USER }}
         run: |
-          if [ "${{ github.event_name }}" = "schedule" ]; then
+          if [ "${{ github.event_name }}" != "workflow_dispatch" ]; then   # schedule 또는 Vultr 예약(repository_dispatch)
             python krx_top10.py --intraday --send --start-at 15:02
           else
             ARGS=""

@@ -433,8 +433,14 @@ class Kis:
         self.key = os.environ["KIS_APP_KEY"].strip()
         self.secret = os.environ["KIS_APP_SECRET"].strip()
         self.s = requests.Session()
-        r = self.s.post(f"{KIS_URL}/oauth2/tokenP", timeout=15, json={
-            "grant_type": "client_credentials", "appkey": self.key, "appsecret": self.secret})
+        # 토큰은 1분에 1번만 발급된다. 여러 작업이 같은 시각(14:35 Vultr 신호)에 시작하면 겹치므로 기다렸다 다시 시도.
+        for attempt in range(6):
+            r = self.s.post(f"{KIS_URL}/oauth2/tokenP", timeout=15, json={
+                "grant_type": "client_credentials", "appkey": self.key, "appsecret": self.secret})
+            if r.ok and "access_token" in r.text or "EGW00133" not in r.text:
+                break
+            log(f"한국투자 토큰 1분 제한, 65초 뒤 다시 시도 ({attempt + 1}/6)")
+            time.sleep(65)
         if not r.ok or "access_token" not in r.text:
             raise RuntimeError(f"한국투자 토큰 발급 실패 {r.status_code}: {r.text[:300]}")
         self.token = r.json()["access_token"]

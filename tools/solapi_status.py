@@ -13,7 +13,7 @@ def auth():
 def mask(n): return ("*" * max(0, len(str(n)) - 4)) + str(n)[-4:]
 
 with VultrTunnel():
-    c = httpx.Client(base_url="https://api.solapi.com", timeout=30)
+    c = httpx.Client(base_url="https://api.solapi.com", timeout=30, proxy="socks5://127.0.0.1:" + os.getenv("VULTR_SOCKS_PORT", "1080"))
     r = c.get("/cash/v1/balance", headers=auth()); print("잔액:", r.status_code, r.text[:300])
     r = c.get("/messages/v4/list", params={"limit": 40}, headers=auth())
     print("목록 HTTP", r.status_code)

@@ -30,10 +30,10 @@ jobs:
       - name: 과거 데이터 받기 및 시험
         env:
           KRX_AUTH_KEY: ${{ secrets.KRX_AUTH_KEY }}
-        run: python analysis/exit_filter_test.py | tee results_review.txt
+        run: python backtest.py --fetch-from "${{ inputs.fetch_from }}" --dump results/backtest_rows.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: backtest-result
-          path: results_review.txt
+          path: results/
           if-no-files-found: ignore

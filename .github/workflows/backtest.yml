@@ -30,7 +30,7 @@ jobs:
       - name: 과거 데이터 받기 및 시험
         env:
           KRX_AUTH_KEY: ${{ secrets.KRX_AUTH_KEY }}
-        run: python weekly_card.py --end 2026-12-04
+        run: python analysis/_tmp_top10_check.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:

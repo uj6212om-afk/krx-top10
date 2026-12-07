@@ -2,6 +2,7 @@ name: Vultr 예약 실행 설치
 
 # GitHub 예약 실행(schedule)이 이 저장소에서는 매일 10시간쯤 늦게 돌아서(자정 무렵) 문자가 안 나간다.
 # 그래서 이미 쓰고 있는 Vultr 서버의 cron이 평일 14:35 KST에 repository_dispatch(daily-sms)를 보내
+# (토요일 10:35·13:35 KST에는 주간 성적표 weekly-card)
 # TOP10·TOP3·신고가 TOP5·첫 양봉 TOP5를 한 번에 시작시킨다. 각 작업은 정해진 시각까지 기다렸다가 발송한다.
 #
 # 필요한 비밀값: GH_DISPATCH_TOKEN (이 저장소만, Contents: Read and write 권한의 fine-grained 토큰)
@@ -42,12 +43,16 @@ jobs:
             printf '%s' "$GH_DISPATCH_TOKEN" | $SSH 'umask 077; mkdir -p ~/krx-cron; cat > ~/krx-cron/token'
             $SSH "cat > ~/krx-cron/dispatch.sh" <<EOF
           #!/bin/sh
-          # 평일 14시대(KST)에만 보낸다. 서버 시간대와 상관없이 매시 35분에 불려도 KST로 다시 확인.
-          [ "\$1" = "--now" ] || { [ "\$(TZ=KST-9 date +%u)" -le 5 ] && [ "\$(TZ=KST-9 date +%H)" = "14" ]; } || exit 0
+          # 평일 14시대(KST)는 문자 4종(daily-sms), 토요일 10시·13시는 주간 성적표(weekly-card).
+          # 서버 시간대와 상관없이 매시 35분에 불려도 KST로 다시 확인.
+          D=\$(TZ=KST-9 date +%u); H=\$(TZ=KST-9 date +%H)
+          if [ "\$1" = "--now" ] || { [ "\$D" -le 5 ] && [ "\$H" = "14" ]; }; then EV=daily-sms
+          elif [ "\$D" = "6" ] && { [ "\$H" = "10" ] || [ "\$H" = "13" ]; }; then EV=weekly-card
+          else exit 0; fi
           code=\$(curl -s -o /tmp/krx-dispatch.out -w '%{http_code}' -X POST \\
             -H "Authorization: Bearer \$(cat ~/krx-cron/token)" -H "Accept: application/vnd.github+json" \\
-            https://api.github.com/repos/$REPO/dispatches -d '{"event_type":"daily-sms"}')
-          echo "\$(TZ=KST-9 date '+%F %T KST') dispatch \$code \$(head -c 200 /tmp/krx-dispatch.out)" >> ~/krx-cron/log
+            https://api.github.com/repos/$REPO/dispatches -d "{\\"event_type\\":\\"\$EV\\"}")
+          echo "\$(TZ=KST-9 date '+%F %T KST') dispatch \$EV \$code \$(head -c 200 /tmp/krx-dispatch.out)" >> ~/krx-cron/log
           [ "\$code" = "204" ]
           EOF
             $SSH 'chmod 700 ~/krx-cron/dispatch.sh; (crontab -l 2>/dev/null | grep -v krx-cron/dispatch.sh; echo "35 * * * * \$HOME/krx-cron/dispatch.sh") | crontab -'

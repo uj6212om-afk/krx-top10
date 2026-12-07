@@ -345,7 +345,7 @@ def build_message(rows, day, intraday):
                   f"  거래량{x['vol_ratio']:.1f}배 대금{x['value'] / 1e8:,.0f}억 "
                   + (f"외{x['fdays']}·기{x['idays']}일 매수" if x["fdays"] >= 0 else "수급?"),
                   f"  {x['pattern']} / {sec} 동반{x['peers']}{avg}"]
-    lines += ["", "※ 탐색용, 투자 판단은 본인 책임"]
+    lines += ["", k.BUY_RULE, "※ 탐색용, 투자 판단은 본인 책임"]
     return "\n".join(lines)
 
 

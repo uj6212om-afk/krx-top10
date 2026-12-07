@@ -93,6 +93,7 @@ CFG = dict(
     PEER_RISE=_env("FC_PEER_RISE", 3.0),
     STOP_MAX=_env("FC_STOP_MAX", 7.0),           # 손절: 양봉 몸통 중간값, 단 매수가 대비 최대 -7%
     R_MULT=_env("FC_R_MULT", 2.0),               # 목표: 매수가 + 손절폭 × 이 배수
+    GAP_EXIT=_env("FC_GAP_EXIT", 1),          # 1: 다음날 시가가 매수가보다 높으면 시가 매도 (12/6 과거 시험 889건: 승률 38→60%, 평균 +0.5→+1.0%)
     HOLD=_env("FC_HOLD", "base:1,trend:5,box:5,recovery:10,longbox:20"),  # 유형별 최대 보유일 (11/29 과거 시험: 바닥형은 다음날이 가장 나았고 3일 이상 들면 평균 손실, 회복돌파형은 10일 평균 +2.1%(6건). 추세·박스는 표본 2~3건이라 임시 5일)
     TOP_N=_env("FC_TOP_N", 5),
     # longbox = 장기 박스(몇 달 횡보) 상단을 거래 늘며 처음 돌파 + 이평 정배열 (손가락 예시: 삼현·SK스퀘어·현대차·LG전자·NAVER)
@@ -138,6 +139,7 @@ if (_lb := _env("FC_LOOKBACK", 0)):
     k.LOOKBACK_DAYS = max(k.LOOKBACK_DAYS, _lb)   # 오래된 예시 차트 검증용
 
 EXAMPLES = k.ROOT / "records" / "firstcandle_examples.csv"
+PICKS = k.ROOT / "records" / "firstcandle_picks.csv"  # 보낸 종목 기록
 
 
 # ───────────── 특징값 (기준과 무관하게 계산 → 학습·진단에 같이 씀) ─────────────
@@ -320,6 +322,8 @@ def simulate(bars, t, stop, target, hold, cost=0.25):
         if t + k_ >= len(bars):
             return None
         b = bars[t + k_]
+        if k_ == 1 and CFG["GAP_EXIT"] and b["open"] > entry:  # 다음날 갭상승이면 시가 매도
+            return (b["open"] / entry - 1) * 100 - cost, k_
         if b["open"] <= stop:
             return (b["open"] / entry - 1) * 100 - cost, k_
         if b["low"] <= stop:
@@ -412,6 +416,8 @@ def scan(today, intraday, prices, codes, base_day, kis, sectors, show=False):
                                 "TDD_HGPRC": q.get("high") or q["price"], "TDD_LWPRC": q.get("low") or q["price"],
                                 "TDD_OPNPRC": q.get("open") or q["price"]}
     day = today if intraday else base_day
+    k.MARKET["chg"] = k.market_change(prices, day)
+    log(f"시장 평균 등락률(보통주): {k.MARKET['chg']:+.2f}%" if k.MARKET["chg"] is not None else "시장 평균 계산 불가")
     rises, cands, diag, why = {}, [], [], Counter()
     for c in codes:
         if day not in prices[c]:
@@ -473,7 +479,7 @@ def k_round(p):
 
 def build_message(rows, day, intraday):
     when = f"{day:%m/%d} {dt.datetime.now(KST):%H:%M} 장중" if intraday else f"{day:%m/%d} 장마감"
-    lines = [f"[첫 양봉 TOP{CFG['TOP_N']}] {when}"]
+    lines = [f"[첫 양봉 TOP{CFG['TOP_N']}] {when}", *k.market_line(k.MARKET.get("chg"))]
     if not rows:
         lines += ["", "오늘은 조건에 맞는 종목이 없습니다."]
     for j, x in enumerate(rows, 1):
@@ -482,8 +488,9 @@ def build_message(rows, day, intraday):
                   f"  {x['price']:,.0f}원 {x['rise']:+.1f}% 고가대비-{x['pullback']:.1f}%",
                   f"  대금{x['value'] / 1e8:,.0f}억({x['val_ratio']:.1f}배) {flow}",
                   *([f"  닮은 차트: {x['like']}"] if x.get("like") and x.get("like_sim", 0) >= CFG["SHAPE_SHOW"] else []),
-                  f"  손절 {k_round(x['stop']):,.0f} / 목표 {k_round(x['target']):,.0f} / 최대 {x['hold']}일 보유"]
-    lines += ["", "※ 탐색용, 투자 판단은 본인 책임"]
+                  *([f"  다음날 시가 {k_round(x['price']):,.0f}원 넘으면 시가 매도"] if CFG["GAP_EXIT"] else []),
+                  f"  {'아니면 ' if CFG['GAP_EXIT'] else ''}손절 {k_round(x['stop']):,.0f} / 목표 {k_round(x['target']):,.0f} / 최대 {x['hold']}일"]
+    lines += ["", k.BUY_RULE, "※ 탐색용, 투자 판단은 본인 책임"]
     return "\n".join(lines)
 
 
@@ -750,6 +757,26 @@ def main():
         log("15:20이 지나 발송하지 않습니다.")
         sys.exit(2)
     k.send_sms(msg, day, args.force, TAG, subject="바닥 첫 양봉 TOP5")
+    if rows and not late:  # 정시 발송분만 성적표에 넣음
+        record_picks(rows, day)
+
+
+def record_picks(rows, day):
+    """보낸 종목 기록 (토요일 주간 성적표용). 같은 날은 덮어씀."""
+    PICKS.parent.mkdir(parents=True, exist_ok=True)
+    old = []
+    if PICKS.is_file():
+        with PICKS.open(encoding="utf-8-sig", newline="") as f:
+            old = [r for r in csv.DictReader(f) if r["date"] != day.isoformat()]
+    fields = ["date", "rank", "code", "name", "kind", "entry", "stop", "target", "hold"]
+    with PICKS.open("w", encoding="utf-8-sig", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=fields)
+        w.writeheader()
+        w.writerows(old)
+        for j, x in enumerate(rows, 1):
+            w.writerow(dict(date=day.isoformat(), rank=j, code=x["code"], name=x["name"], kind=x["kind"],
+                            entry=x["price"], stop=round(x["stop"]), target=round(x["target"]), hold=x["hold"]))
+    log(f"추천 기록 저장: {PICKS}")
 
 
 if __name__ == "__main__":

@@ -30,7 +30,7 @@ jobs:
       - name: 과거 데이터 받기 및 시험
         env:
           KRX_AUTH_KEY: ${{ secrets.KRX_AUTH_KEY }}
-        run: python backtest.py --fetch-from "${{ inputs.fetch_from }}" --dump results/backtest_rows.json
+        run: python weekly_card.py --end 2026-12-04
       - uses: actions/upload-artifact@v4
         if: always()
         with:

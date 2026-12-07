@@ -1,0 +1,64 @@
+name: 주간 성적표 문자
+
+on:
+  repository_dispatch:
+    types: [weekly-card]   # Vultr 서버 cron이 토요일 10:35·13:35 KST에 보냄 (같은 주는 한 번만 발송)
+  schedule:
+    - cron: "40 1 * * 6"   # 토요일 10:40 KST (GitHub 예약은 늦을 수 있어 예비용)
+  workflow_dispatch:
+    inputs:
+      send:
+        description: "체크하면 실제 문자 발송, 해제하면 미리보기만"
+        type: boolean
+        default: false
+      end:
+        description: "YYYY-MM-DD 지정 시 그 날짜가 속한 주 (비우면 직전 거래일)"
+        default: ""
+
+concurrency: weekly-card
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: echo "PYTHONUNBUFFERED=1" >> $GITHUB_ENV
+      - uses: actions/cache@v4
+        with:
+          path: |
+            cache
+            sent_records
+          key: weekly-${{ github.run_id }}
+          restore-keys: |
+            weekly-
+            krx-
+      - name: Vultr 접속 키 준비 (솔라피 허용 IP 경유)
+        env:
+          VULTR_SSH_KEY: ${{ secrets.VULTR_SSH_KEY }}
+        run: |
+          if [ -n "$VULTR_SSH_KEY" ]; then
+            mkdir -p ~/.ssh && printf '%s\n' "$VULTR_SSH_KEY" > ~/.ssh/vultr_key && chmod 600 ~/.ssh/vultr_key
+          fi
+      - name: 성적표 계산 및 발송
+        env:
+          KRX_AUTH_KEY: ${{ secrets.KRX_AUTH_KEY }}
+          SOLAPI_API_KEY: ${{ secrets.SOLAPI_API_KEY }}
+          SOLAPI_API_SECRET: ${{ secrets.SOLAPI_API_SECRET }}
+          SOLAPI_FROM: ${{ secrets.SOLAPI_FROM }}
+          SOLAPI_TO: ${{ secrets.SOLAPI_TO }}
+          VULTR_HOST: ${{ secrets.VULTR_HOST }}
+          VULTR_USER: ${{ secrets.VULTR_USER }}
+        run: |
+          if [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
+            python weekly_card.py --send
+          else
+            ARGS=""
+            [ "${{ inputs.send }}" = "true" ] && ARGS="--send"
+            [ -n "${{ inputs.end }}" ] && ARGS="$ARGS --end ${{ inputs.end }}"
+            python weekly_card.py $ARGS
+          fi

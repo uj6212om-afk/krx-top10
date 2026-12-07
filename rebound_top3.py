@@ -289,7 +289,7 @@ def build_message(rows, day, intraday):
                   f"  {x['price']:,.0f}원 {x['rise']:+.1f}% 고가대비-{x['pullback']:.1f}%",
                   f"  거래량{x['vol_ratio']:.1f}배 {flow}매수" + ("(전일)" if x["flow_src"] == "전일" else ""),
                   f"  고점-{x['drop']:.0f}% 후 {x['box_days']}일 횡보(폭{x['box_range']:.0f}%)"]
-    lines += ["", "※ 탐색용, 투자 판단은 본인 책임"]
+    lines += ["", k.BUY_RULE, "※ 탐색용, 투자 판단은 본인 책임"]
     return "\n".join(lines)
 
 

@@ -47,6 +47,10 @@ FLOW_URL = os.getenv(
 FLOW_FIELDS = ("f_1d_sh", "f_5d_sh", "f_20d_sh", "i_1d_sh", "i_5d_sh", "i_20d_sh")
 LOOKBACK_DAYS = 290  # 달력일. 120거래일 평균 + 20일 급증 기준선에 충분
 TOP_N = 10
+MIN_VALUE_TODAY = float(os.getenv("TOP10_MIN_VALUE", "10")) * 1e8  # 당일 거래대금 하한(억). 체결 어려운 종목 제외
+MKT_WEAK = float(os.getenv("MKT_WEAK", "-1.5"))  # 보통주 평균 등락률이 이 % 이하면 '시장 약세' 경고
+BUY_RULE = "※ 하루 최대 3종목, 종목마다 같은 금액"
+MARKET = {}  # 이번 실행의 시장 평균 등락률 (문자 경고용)
 
 
 def log(*a):
@@ -221,7 +225,7 @@ def analyze(code, records, latest):
     cap = cap_prev * price / closes[-2] if closes[-2] else cap_prev        # 장중에도 맞게 환산
     v1 = score_v1(since, post, ratio, amount or 0, cap, fluc)
     return dict(code=code, name=str(rr[-1][1].get("ISU_NM", "")), market=rr[-1][1].get("_market", ""),
-                month=month, ratio=round(ratio, 2), spike=dates[i], post=post, postdays=since,
+                val_today=num(rr[-1][1].get("ACC_TRDVAL")) or 0, month=month, ratio=round(ratio, 2), spike=dates[i], post=post, postdays=since,
                 close=price, amount=amount, cap=cap, fluc=fluc, A=a, C=c, V1=v1, partial=v1)
 
 
@@ -256,7 +260,8 @@ def is_excluded_section(rec) -> bool:
 def rank(prices, latest, flow_expected=None):
     cands = [x for code, r in prices.items()
              if not is_excluded_section(r.get(latest, {}))
-             and (x := analyze(code, r, latest)) and is_common_stock(x["name"], code)]
+             and (x := analyze(code, r, latest)) and is_common_stock(x["name"], code)
+             and x["val_today"] >= MIN_VALUE_TODAY]
     flows, status = load_flows(latest, flow_expected)
     if not flows:
         return cands, [], status, False
@@ -301,15 +306,39 @@ def industry_lookup():
         return lambda code: ""
 
 
+def market_change(prices, day):
+    """보통주 평균 등락률(%): 종목마다 day 와 그 직전 거래일 종가 비교. 장중이면 day 값이 현재가."""
+    v = []
+    for code, r in prices.items():
+        if day not in r:
+            continue
+        prev = [d for d in r if d < day]
+        if not prev or not is_common_stock(str(r[day].get("ISU_NM", "")), code):
+            continue
+        a, b = num(r[day].get("TDD_CLSPRC")), num(r[max(prev)].get("TDD_CLSPRC"))
+        if a and b and abs(a / b - 1) < 0.35:
+            v.append((a / b - 1) * 100)
+    return sum(v) / len(v) if v else None
+
+
+def market_line(chg):
+    """시장 약세 경고 줄 (없으면 빈 목록). 과거 시험: 시장 하락일 신호는 승률이 6~10%p 낮았음."""
+    if chg is None or chg > MKT_WEAK:
+        return []
+    return [f"⚠ 시장 약세(보통주 평균 {chg:+.1f}%): 오늘은 신규 매수 쉬거나 비중 절반"]
+
+
 def build_message(rows, latest, intraday=False):
     ind = industry_lookup()
     when = f"{latest:%m/%d} {dt.datetime.now(KST):%H:%M} 장중" if intraday else f"{latest:%m/%d} 장마감"
-    lines = [f"[KRX TOP{min(TOP_N, len(rows))}] {when} 기준", "V1+수급 70점 만점", ""]
+    lines = [f"[KRX TOP{min(TOP_N, len(rows))}] {when} 기준", "관찰용 목록. 매수는 ★TOP3만, 5일 보유",
+             *market_line(MARKET.get("chg")), ""]
     for j, x in enumerate(rows[:TOP_N], 1):
         sector = ind(x["code"])
-        lines.append(f"{j}. {x['name']} {x['score']}점 ({x['market']})")
-        lines.append(f"  거래량{x['ratio']:.1f}배 월{x['month']:+.1f}%" + (f" {sector}" if sector else ""))
-    lines += ["", "※ 탐색용 잠정순위, 투자 판단은 본인 책임"]
+        lines.append(f"{'★' if j <= 3 else ''}{j}. {x['name']} {x['score']}점 ({x['market']})")
+        lines.append(f"  거래량{x['ratio']:.1f}배 월{x['month']:+.1f}% 대금{x['val_today'] / 1e8:,.0f}억"
+                     + (f" {sector}" if sector else ""))
+    lines += ["", BUY_RULE, "※ 탐색용 잠정순위, 투자 판단은 본인 책임"]
     return "\n".join(lines)
 
 
@@ -416,6 +445,7 @@ def run_once(end, offline, require_date):
     log(f"가격 최신일 {latest}, 종목 {len(prices)}개")
     if require_date and latest != require_date:
         return None, f"KRX 가격이 아직 {require_date} 자료가 아님 (최신 {latest})"
+    MARKET["chg"] = market_change(prices, latest)
     rows, missing, status, has_b = rank(prices, latest)
     if not has_b:
         return None, f"수급 미일치로 순위 불가: {status}"
@@ -549,6 +579,8 @@ def run_intraday(today: dt.date, kis=None, preview=False):
     for code, q in quotes.items():
         y = prices[code][prev]
         prices[code][today] = {**y, "TDD_CLSPRC": q["price"], "ACC_TRDVOL": q["vol"], "ACC_TRDVAL": q["val"]}
+    MARKET["chg"] = market_change(prices, today)
+    log(f"시장 평균 등락률(보통주, 장중): {MARKET['chg']:+.2f}%" if MARKET["chg"] is not None else "시장 평균 계산 불가")
 
     # 미리보기(발송 안 함)에서는 휴장일 시험을 위해 당일 수급도 허용
     rows, missing, status, has_b = rank(prices, today, flow_expected={prev, today} if preview else prev)
@@ -706,8 +738,7 @@ def main():
         send_sms(msg, latest, args.force, "INTRA" if args.intraday else "TOP10")
         if args.intraday and not late:  # 늦은 발송은 15:02 가격 성적표에 넣지 않음
             record_picks(rows, latest, "intraday")
-            if card and latest.weekday() == 4:  # 금요일엔 주간 성적표도 보냄
-                send_sms(card, latest, args.force, "WEEKLY")
+            # 주간 성적표는 금요일 종가까지 넣어 토요일에 weekly_card.py 가 보냄
     else:
         log("미리보기만 했습니다. 실제 발송은 --send")
 

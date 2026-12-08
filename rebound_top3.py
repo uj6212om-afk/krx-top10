@@ -290,7 +290,7 @@ def build_message(rows, day, intraday):
     when = f"{day:%m/%d} {dt.datetime.now(KST):%H:%M} 장중" if intraday else f"{day:%m/%d} 장마감"
     lines = [f"[바닥횡보 급등 TOP{CFG['TOP_N']}] {when}"]
     if rows and rows[0].get("n_same", 0) >= 2:
-        lines.append(f"오늘 바닥횡보 신호 {rows[0]['n_same']}종목 동시 발생 (테마성, 과거 5일 성적 좋았음)")
+        lines.append(f"오늘 바닥횡보 신호 {rows[0]['n_same']}종목 동시 발생 (과거 이런 날 5일 성적 좋았음)")
     if not rows:
         lines += ["", "오늘은 조건에 맞는 종목이 없습니다."]
     for j, x in enumerate(rows, 1):

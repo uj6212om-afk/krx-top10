@@ -157,6 +157,23 @@ def bonus_variants(sig, out):
         out.append(bt.line(label, xs))
 
 
+def combos(sig, out):
+    """12/7 패턴(같은 날 여러 종목 동시 신호)과 하락폭 조합."""
+    out.append("--- 동시 신호 × 하락폭")
+    for lab, f in (("동시1건", lambda x: x["n_same_day"] == 1), ("동시2건+", lambda x: x["n_same_day"] >= 2),
+                   ("동시3건+", lambda x: x["n_same_day"] >= 3),
+                   ("하락20~30%", lambda x: x["drop"] < 30), ("하락30%+", lambda x: x["drop"] >= 30),
+                   ("동시2건+ & 하락<30", lambda x: x["n_same_day"] >= 2 and x["drop"] < 30),
+                   ("동시2건+ & 하락30+", lambda x: x["n_same_day"] >= 2 and x["drop"] >= 30),
+                   ("동시1건 & 하락<30", lambda x: x["n_same_day"] == 1 and x["drop"] < 30),
+                   ("동시1건 & 하락30+", lambda x: x["n_same_day"] == 1 and x["drop"] >= 30),
+                   ("동시2건+ 또는 하락<30", lambda x: x["n_same_day"] >= 2 or x["drop"] < 30)):
+        xs = [x for x in sig if f(x)]
+        r5 = sorted(x["r5"] for x in xs)
+        med = f" 5일중앙 {r5[len(r5) // 2]:+.2f}%" if r5 else ""
+        out.append(bt.line(lab, xs) + med)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--fetch-from")
@@ -227,6 +244,7 @@ def main():
         out.append(f"===== 과거 신호 특징별 ({title}, 현재 기본값·수급 제외) =====")
         out.append(bt.line("전체", xs))
         buckets(xs, out)
+        combos(xs, out)
         bonus_variants(xs, out)
     ds = sorted({x["d"] for x in sig})
     mid = ds[len(ds) // 2]
@@ -234,7 +252,7 @@ def main():
                       (f"뒤 절반 {mid}~", [x for x in sig if x["d"] >= mid])):
         out.append(f"\n===== {title} =====")
         out.append(bt.line("전체", xs))
-        bonus_variants(xs, out)
+        combos(xs, out)
     out.append("\n--- 신호 목록")
     for x in sorted(sig, key=lambda x: x["d"]):
         out.append(f"{x['d']} {x['name']:10s} {x['sector'][:8]:8s} 시총{x['cap'] / 1e8:,.0f}억 +{x['rise']:.0f}% "

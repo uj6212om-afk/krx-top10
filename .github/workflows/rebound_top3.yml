@@ -86,6 +86,7 @@ jobs:
           RB_PULLBACK_MAX: ${{ vars.RB_PULLBACK_MAX }}
           RB_MIN_PRICE: ${{ vars.RB_MIN_PRICE }}
           RB_MIN_CAP: ${{ vars.RB_MIN_CAP }}
+          RB_SOLO_DROP_MAX: ${{ vars.RB_SOLO_DROP_MAX }}
           RB_SEND_EMPTY: ${{ vars.RB_SEND_EMPTY }}
         run: |
           if [ "${{ github.event_name }}" != "workflow_dispatch" ]; then   # schedule 또는 Vultr 예약(repository_dispatch)

@@ -53,6 +53,9 @@ CFG = dict(
     PULLBACK_MAX=_env("RB_PULLBACK_MAX", 2.0),  # 고가 대비 현재가 하락 허용폭 % (과거 시험: 2~3% 구간 가장 나쁨)
     MIN_PRICE=_env("RB_MIN_PRICE", 1000.0),   # 최소 주가 (원)
     MIN_CAP=_env("RB_MIN_CAP", 500.0),        # 최소 시가총액 (억 원)
+    # 12/8 패턴 분석: 그날 바닥횡보 신호가 1종목뿐인데 고점 대비 30% 넘게 빠진 경우만 5일 성적이 0% 안팎.
+    # 여러 종목이 동시에 나온 날(테마성, 12/7 지주사 3종목)이나 하락 30% 미만은 5일 +4.9%.
+    SOLO_DROP_MAX=_env("RB_SOLO_DROP_MAX", 30.0),  # 신호가 1종목뿐인 날은 하락폭이 이 % 미만이어야 함 (0이면 끔)
     TOP_N=_env("RB_TOP_N", 3),
     SEND_AT=_env("RB_SEND_AT", "15:10"),      # 발송 시각 (KST)
     SEND_EMPTY=_env("RB_SEND_EMPTY", 1),      # 1이면 해당 종목이 없을 때도 '없음' 문자 발송
@@ -258,6 +261,11 @@ def scan(today: dt.date, intraday: bool, offline: bool):
         if x:
             cands.append(x)
     log(f"가격·거래량·횡보 조건 통과 {len(cands)}종목: " + ", ".join(x["name"] for x in cands))
+    for x in cands:
+        x["n_same"] = len(cands)
+    if len(cands) == 1 and CFG["SOLO_DROP_MAX"] > 0 and cands[0]["drop"] >= CFG["SOLO_DROP_MAX"]:
+        log(f"  단독 신호인데 고점 대비 {cands[0]['drop']:.0f}% 하락이라 제외 (과거 5일 성적 0% 안팎): {cands[0]['name']}")
+        cands = []
     # 장중: 오늘 추정치 우선, 실패 시 전일 확정치 / 장마감 시험: 그날 확정치
     flows, fstatus = k.load_flows(base_day)
     rows = attach_flows(cands, kis, flows, "전일" if intraday else "확정")
@@ -281,6 +289,8 @@ def scan(today: dt.date, intraday: bool, offline: bool):
 def build_message(rows, day, intraday):
     when = f"{day:%m/%d} {dt.datetime.now(KST):%H:%M} 장중" if intraday else f"{day:%m/%d} 장마감"
     lines = [f"[바닥횡보 급등 TOP{CFG['TOP_N']}] {when}"]
+    if rows and rows[0].get("n_same", 0) >= 2:
+        lines.append(f"오늘 바닥횡보 신호 {rows[0]['n_same']}종목 동시 발생 (테마성, 과거 5일 성적 좋았음)")
     if not rows:
         lines += ["", "오늘은 조건에 맞는 종목이 없습니다."]
     for j, x in enumerate(rows, 1):

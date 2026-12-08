@@ -30,9 +30,12 @@ jobs:
       - name: 과거 시험
         env:
           KRX_AUTH_KEY: ${{ secrets.KRX_AUTH_KEY }}
-          KIS_APP_KEY: ${{ secrets.KIS_APP_KEY }}
-          KIS_APP_SECRET: ${{ secrets.KIS_APP_SECRET }}
-        run: python analysis/rebound_pattern.py --fetch-from "${{ inputs.fetch_from }}"
+        run: |
+          if [ -n "${{ inputs.fetch_from }}" ]; then
+            python backtest_rebound.py --fetch-from "${{ inputs.fetch_from }}"
+          else
+            python backtest_rebound.py
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:

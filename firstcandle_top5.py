@@ -110,6 +110,16 @@ CFG = dict(
     LB_BONUS=_env("FC_LB_BONUS", 15.0),       # 장기박스돌파 가산점 (사용자 요청: 적극 추천)
     SHAPE_PTS=_env("FC_SHAPE_PTS", 10.0),   # 예시 차트 닮음 가산점 최대 (0이면 끔, 과거 시험상 효과 불확실해 작게)
     SHAPE_SHOW=_env("FC_SHAPE_SHOW", 0.3),  # 이 이상 닮으면 문자에 "닮은 차트" 표시
+    # ── 12/14 엄격 검증 (사용자 요청: 추천 성적 부진 → 120일 신고가·거래량·외국인/기관 매수·거래대금 상위 50) ──
+    STRICT=_env("FC_STRICT", 1),              # 1이면 아래 검증을 모두 통과해야 추천 (0이면 예전 방식)
+    NEWHIGH_DAYS=_env("FC_NEWHIGH_DAYS", 120),  # 오늘 종가가 직전 이 기간 최고가(장중 고가)를 넘어야 함
+    VOL20_MULT=_env("FC_VOL20_MULT", 2.0),    # 오늘 거래량 / 직전 20일 평균 거래량
+    VOLPREV_MULT=_env("FC_VOLPREV_MULT", 1.5),  # 오늘 거래량 / 어제 거래량
+    TODAY_FLOW=_env("FC_TODAY_FLOW", 1),      # 1이면 오늘(장중 추정) 외국인 또는 기관 순매수 필수
+    FLOW_MIN_STRICT=_env("FC_FLOW_MIN_STRICT", 3),  # 최근 20일 중 외국인 또는 기관 순매수일 최소 (처음 조건 6번)
+    VALRANK_TOP=_env("FC_VALRANK_TOP", 50),   # 오늘 거래대금 순위 (보통주 전체) 이 안이면 가산점
+    VALRANK_PTS=_env("FC_VALRANK_PTS", 10.0),   # 과거 시험: 상위50을 필수로 하면 다음날 성적이 오히려 낮아(+1.76→+1.32%) 가산점만
+    VALRANK_REQUIRE=_env("FC_VALRANK_REQUIRE", 0),  # 1이면 거래대금 상위 50 밖은 제외
     SEND_AT=_env("FC_SEND_AT", "15:10"),
     SEND_EMPTY=_env("FC_SEND_EMPTY", 1),
 )
@@ -195,8 +205,15 @@ def features(bars, t, cfg=CFG):
                    aligned4=_ma(5) > _ma(10) > _ma(20) > _ma(60), ma20_gap=round((price / _ma(20) - 1) * 100, 1))
     else:
         lbf = dict(hc=None, hc_age=0, lb_break=-99.0, lb_base=999.0, ma60_slope=None, aligned4=False, ma20_gap=0.0)
+    nd = cfg["NEWHIGH_DAYS"]
+    prior_hi = max(b["high"] for b in bars[max(0, t - nd):t])
+    vols = [b["vol"] for b in bars[t - 20:t]]
+    avg_vol = sum(vols) / len(vols) if vols else 0
     return dict(
         **lbf,
+        nh_gap=round((price / prior_hi - 1) * 100, 1), nh_full=t >= nd,
+        vol20=round(today["vol"] / avg_vol, 1) if avg_vol else 0.0,
+        volprev=round(today["vol"] / prev["vol"], 1) if prev["vol"] else 0.0,
         res={n: round((price / v - 1) * 100, 1) for n, v in res.items()},
         dec=round((1 - (dw[li]["low"] or dw[li]["close"]) / dw[di]["high"]) * 100, 1) if di < li else 0.0,
         bot_age=len(dw) - li,
@@ -304,6 +321,27 @@ def failures(f, cfg=CFG):
     return out
 
 
+def strict_fails(f, cfg=CFG):
+    """엄격 검증 (가격·거래량 부분). 수급·거래대금 순위는 scan 에서 따로 본다."""
+    if not cfg["STRICT"]:
+        return []
+    out = []
+    if not f["nh_full"] or f["nh_gap"] <= 0:
+        out.append(f"{cfg['NEWHIGH_DAYS']}일신고가아님({f['nh_gap']:+.1f}%)")
+    if f["vol20"] < cfg["VOL20_MULT"]:
+        out.append(f"거래량20일평균({f['vol20']}배)")
+    if f["volprev"] < cfg["VOLPREV_MULT"]:
+        out.append(f"거래량전일대비({f['volprev']}배)")
+    return out
+
+
+def value_ranks(prices, codes, day):
+    """오늘 거래대금 순위 {code: 순위(1부터)} (보통주 기준)."""
+    vals = [(num(prices[c][day].get("ACC_TRDVAL")) or 0, c) for c in codes if day in prices[c]]
+    vals.sort(reverse=True)
+    return {c: i for i, (_, c) in enumerate(vals, 1)}
+
+
 def plan(f, cfg=CFG):
     """(손절가, 목표가). 손절 = 오늘 양봉 몸통 중간(시가·현재가 평균), 최대 -STOP_MAX%."""
     price = f["price"]
@@ -336,8 +374,9 @@ def simulate(bars, t, stop, target, hold, cost=0.25):
 def classify(f, modes=None):
     """(걸린 조건, 통과한 종류). 여러 종류 중 하나라도 통과하면 통과. 못 하면 걸린 게 가장 적은 종류의 사유."""
     best = None
+    sf = strict_fails(f)
     for m in modes or MODES:
-        fails = failures(f, mode_cfg(m))
+        fails = failures(f, mode_cfg(m)) + sf
         if not fails:
             return [], m
         if best is None or len(fails) < len(best[0]):
@@ -447,6 +486,13 @@ def scan(today, intraday, prices, codes, base_day, kis, sectors, show=False):
                   + (", ".join(fails) or "모두 통과"))
         print("====================")
     log(f"가격 조건 통과 {len(cands)}종목: " + ", ".join(x["name"] for x in cands))
+    ranks = value_ranks(prices, codes, day)
+    for x in cands:
+        x["vrank"] = ranks.get(x["code"], 9999)
+    if CFG["STRICT"] and CFG["VALRANK_REQUIRE"]:
+        for x in [x for x in cands if x["vrank"] > CFG["VALRANK_TOP"]]:
+            log(f"  거래대금 {x['vrank']}위라 제외: {x['name']}")
+        cands = [x for x in cands if x["vrank"] <= CFG["VALRANK_TOP"]]
     refs = shape_refs(prices)
     rows = []
     for x in cands:
@@ -461,14 +507,43 @@ def scan(today, intraday, prices, codes, base_day, kis, sectors, show=False):
         if kis and CFG["FLOW_MIN"] and (not fd or max(fd) < CFG["FLOW_MIN"]):
             log(f"  수급 부족으로 제외: {x['name']}")
             continue
+        x["tflow"] = None
+        if kis and CFG["STRICT"]:
+            if not fd or max(fd) < CFG["FLOW_MIN_STRICT"]:
+                log(f"  최근 20일 외국인·기관 순매수일 부족으로 제외: {x['name']} {fd}")
+                continue
+            if CFG["TODAY_FLOW"]:
+                tf = rb.today_flow(kis, x["code"]) if intraday else None
+                if tf is None and not intraday:   # 장마감·지난 날짜: 그날 확정 수급
+                    tf = nh_day_flow(kis, x["code"], day)
+                if tf is None:
+                    log(f"  오늘 외국인·기관 수급 확인 불가로 제외: {x['name']}")
+                    continue
+                if tf[0] <= 0 and tf[1] <= 0:
+                    log(f"  오늘 외국인·기관 모두 순매도라 제외: {x['name']} 외{tf[0]:+,.0f} 기{tf[1]:+,.0f}")
+                    continue
+                x["tflow"] = tf
         x["sector"], x["peers"], x["sector_avg"] = nh.sector_peers(x["code"], sectors, rises, CFG)
         x["shape_pts"], x["like"], x["like_sim"] = shape_match(x, refs, x["code"], day)
-        x["score"] = round(score(x) + x["shape_pts"] + (CFG["LB_BONUS"] if x["kind"] == "longbox" else 0), 1)
+        x["score"] = round(score(x) + x["shape_pts"] + (CFG["LB_BONUS"] if x["kind"] == "longbox" else 0)
+                           + (CFG["VALRANK_PTS"] if x["vrank"] <= CFG["VALRANK_TOP"] else 0), 1)
         x["stop"], x["target"] = plan(x)
         x["hold"] = HOLD.get(x["kind"], 5)
         rows.append(x)
     rows.sort(key=lambda x: (-x["score"], -x["cap"], x["code"]))
     return rows[:CFG["TOP_N"]], f"가격 조건 통과 {len(cands)} → 상태 통과 {len(rows)}", day
+
+
+def nh_day_flow(kis, code, day):
+    """그날 확정 외국인·기관 순매수 (주). 실패하면 None."""
+    rows, err = kis.get("/uapi/domestic-stock/v1/quotations/inquire-investor", "FHKST01010900",
+                        {"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": code})
+    for r in rows or []:
+        if str(r.get("stck_bsop_date") or "") == f"{day:%Y%m%d}":
+            f, o = num(r.get("frgn_ntby_qty")), num(r.get("orgn_ntby_qty"))
+            if f is not None and o is not None:
+                return f, o
+    return None
 
 
 def k_round(p):
@@ -486,7 +561,9 @@ def build_message(rows, day, intraday):
         flow = f"외{x['fdays']}·기{x['idays']}일" if x["fdays"] >= 0 else "수급?"
         lines += ["", f"{j}. {x['name']} {x['score']:.0f}점 ({MODE_NAME[x['kind']]})",
                   f"  {x['price']:,.0f}원 {x['rise']:+.1f}% 고가대비-{x['pullback']:.1f}%",
-                  f"  대금{x['value'] / 1e8:,.0f}억({x['val_ratio']:.1f}배) {flow}",
+                  f"  대금{x['value'] / 1e8:,.0f}억({x['val_ratio']:.1f}배, {x['vrank']}위) 거래량{x['vol20']:.1f}배 {flow}",
+                  *([f"  오늘 외{x['tflow'][0]:+,.0f}주 기{x['tflow'][1]:+,.0f}주"] if x.get("tflow") else []),
+                  *([f"  {CFG['NEWHIGH_DAYS']}일 신고가 +{x['nh_gap']:.1f}%"] if CFG["STRICT"] else []),
                   *([f"  닮은 차트: {x['like']}"] if x.get("like") and x.get("like_sim", 0) >= CFG["SHAPE_SHOW"] else []),
                   *([f"  다음날 시가 {k_round(x['price']):,.0f}원 넘으면 시가 매도"] if CFG["GAP_EXIT"] else []),
                   f"  {'아니면 ' if CFG['GAP_EXIT'] else ''}손절 {k_round(x['stop']):,.0f} / 목표 {k_round(x['target']):,.0f} / 최대 {x['hold']}일"]
@@ -666,6 +743,111 @@ def lb_study(prices, latest, n_sessions=800):
               f"→ 20일 {'%+.1f%%' % o[0] if o else '진행중'}")
 
 
+def strict_study(n_sessions=None):
+    """엄격 검증 과거 시험: 지금 기준 신호 vs 120일 신고가·거래량·거래대금 상위 50을 더한 신호.
+    외국인·기관 수급은 과거 자료가 없어 빼고 본다. 신호일 종가 매수, 비용 0.25%."""
+    end = k.previous_session(dt.datetime.now(KST).date())
+    prices, latest = k.load_prices(end, False)
+    sessions = sorted({d for r in prices.values() for d in r if d <= latest})
+    n_sessions = n_sessions or max(20, len(sessions) - 160)
+    test_days = sessions[-n_sessions:]
+    log(f"자료 {sessions[0]} ~ {latest} ({len(sessions)}거래일), 시험 {test_days[0]} ~ {test_days[-1]}")
+    universe = []
+    for c, r in prices.items():
+        last_rec = r.get(latest) or r[max(r)]
+        if not k.is_excluded_section(last_rec) and k.is_common_stock(str(last_rec.get("ISU_NM", "")), c):
+            universe.append(c)
+    ranks = {}
+    for d in test_days:
+        ranks[d] = value_ranks(prices, [c for c in universe if d in prices[c]], d)
+    off = {**CFG, "STRICT": 0}
+    rows = []   # (그룹 이름들, bars, t, f)
+    for c in universe:
+        bars = rb.bars_of(prices[c], latest)
+        idx = {b["d"]: i for i, b in enumerate(bars)}
+        for d in test_days:
+            t = idx.get(d)
+            if t is None or t < 1:
+                continue
+            b, pb = bars[t], bars[t - 1]
+            rise = (b["close"] / pb["close"] - 1) * 100
+            if rise < 3 or b["val"] < CFG["MIN_VALUE"] * 1e8:
+                continue
+            f = features(bars, t, off)
+            if not f:
+                continue
+            f = {**f, "code": c, "vrank": ranks[d].get(c, 9999)}
+            base = next((m for m in MODES if not failures(f, mode_cfg(m, off))), None)
+            sf = strict_fails(f, {**CFG, "STRICT": 1})
+            top = f["vrank"] <= CFG["VALRANK_TOP"]
+            nh_ok = f["nh_full"] and f["nh_gap"] > 0
+            groups = ["A. 같은 날 +7% 이상·대금100억 전체"] if rise >= 7 else []
+            if base:
+                groups.append("B. 지금 기준 신호")
+                if nh_ok:
+                    groups.append("C. B + 120일 신고가")
+                if not sf:
+                    groups.append("D. B + 신고가·거래량")
+                    if top:
+                        groups.append("E. D + 거래대금 상위50")
+            # 모드와 무관한 '신고가 돌파' 단독 기준
+            simple = (nh_ok and not sf and 5 <= rise <= 30 and f["pullback"] <= CFG["PULLBACK_MAX"]
+                      and f["cap"] >= CFG["MIN_CAP"] * 1e8 and f["ext_low"] <= 150)
+            if simple:
+                groups.append("F. 120일 신고가+거래량 단독 (+5~30%)")
+                if top:
+                    groups.append("G. F + 거래대금 상위50")
+                    if f["aligned"]:
+                        groups.append("H. G + 5·10·20·60·120 정배열")
+            if groups:
+                rows.append((groups, bars, t, f, base))
+
+    def rets(bars, t):
+        e = bars[t]["close"]
+        out = {}
+        for h in (1, 3, 5, 10):
+            out[h] = (bars[t + h]["close"] / e - 1) * 100 - 0.25 if t + h < len(bars) else None
+        if t + 1 < len(bars):   # 문자 규칙: 다음날 시가가 매수가보다 높으면 시가 매도, 아니면 다음날 종가
+            nb = bars[t + 1]
+            out["rule"] = ((nb["open"] if nb["open"] > e else nb["close"]) / e - 1) * 100 - 0.25
+        else:
+            out["rule"] = None
+        return out
+
+    names = sorted({g for r in rows for g in r[0]})
+    print(f"\n===== 엄격 검증 과거 시험 ({test_days[0]} ~ {test_days[-1]}, {len(test_days)}거래일, 수급 제외, 비용 0.25%) =====")
+    print("다음날규칙 = 다음날 시가가 매수가보다 높으면 시가 매도, 아니면 다음날 종가 매도")
+    half = test_days[len(test_days) // 2]
+    for g in names:
+        sub = [(b, t, f) for gs, b, t, f, _ in rows if g in gs]
+        rr = [rets(b, t) for b, t, f in sub]
+        cells = []
+        for key, lab in (("rule", "다음날규칙"), (1, "1일"), (3, "3일"), (5, "5일"), (10, "10일")):
+            xs = sorted(x[key] for x in rr if x[key] is not None)
+            if xs:
+                cells.append(f"{lab} 평균{sum(xs) / len(xs):+.2f}% 중앙{xs[len(xs) // 2]:+.2f}% 승률{sum(x > 0 for x in xs) / len(xs) * 100:.0f}%")
+        days = len({b[t]["d"] for b, t, f in sub})
+        print(f"\n[{g}] {len(sub)}건, 신호 있는 날 {days}일 (하루 평균 {len(sub) / len(test_days):.2f}건)")
+        print("  " + " | ".join(cells))
+        for lab, cond in (("앞 절반", lambda d: d < half), ("뒤 절반", lambda d: d >= half)):
+            xs = [rets(b, t)[5] for b, t, f in sub if cond(b[t]["d"])]
+            xs = [x for x in xs if x is not None]
+            ys = [rets(b, t)["rule"] for b, t, f in sub if cond(b[t]["d"])]
+            ys = [y for y in ys if y is not None]
+            if xs:
+                print(f"  {lab}: 5일 평균{sum(xs) / len(xs):+.2f}% 승률{sum(x > 0 for x in xs) / len(xs) * 100:.0f}%({len(xs)}) "
+                      f"/ 다음날규칙 평균{sum(ys) / max(1, len(ys)):+.2f}%")
+    for g in ("E. D + 거래대금 상위50", "G. F + 거래대금 상위50"):
+        sub = sorted([(b, t, f, m) for gs, b, t, f, m in rows if g in gs], key=lambda x: x[0][x[1]]["d"])
+        print(f"\n----- {g} 최근 30건 -----")
+        for b, t, f, m in sub[-30:]:
+            r = rets(b, t)
+            print(f"  {b[t]['d']} {f['name']} {f['rise']:+.1f}% 대금{f['value'] / 1e8:,.0f}억({f['vrank']}위) 거래량{f['vol20']}배 "
+                  f"신고가+{f['nh_gap']}% {MODE_NAME.get(m, '-') if m else '-'} → 다음날규칙 "
+                  + (f"{r['rule']:+.1f}%" if r["rule"] is not None else "진행중")
+                  + (f" 5일 {r[5]:+.1f}%" if r[5] is not None else ""))
+
+
 def probe(path):
     """차트 예시(이름, 선 가격) 주변 일봉을 표로 출력: 손가락 구간 찾기용."""
     rows = [r for r in csv.DictReader(open(path, encoding="utf-8-sig")) if r.get("name")]
@@ -710,6 +892,7 @@ def main():
     ap.add_argument("--late", action="store_true")
     ap.add_argument("--explain", action="store_true", help="상승 종목마다 걸린 조건 출력")
     ap.add_argument("--learn", action="store_true", help="예시 파일로 특징값·기준 제안·최근 신호 수 출력")
+    ap.add_argument("--study", action="store_true", help="엄격 검증 과거 시험 (지금 기준 vs 신고가·거래량·거래대금 상위50)")
     ap.add_argument("--probe", help="차트 예시 CSV(name,level) 주변 일봉 표")
     args = ap.parse_args()
     log("설정:", ", ".join(f"{a}={b}" for a, b in CFG.items()))
@@ -717,6 +900,8 @@ def main():
         return probe(args.probe or os.getenv("FC_PROBE"))
     if args.learn:
         return learn()
+    if args.study:
+        return strict_study()
 
     now = dt.datetime.now(KST)
     intraday = not (args.close or args.date)

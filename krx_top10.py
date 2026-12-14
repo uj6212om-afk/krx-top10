@@ -677,6 +677,11 @@ def main():
     args = ap.parse_args()
 
     if args.start_at:
+        # GitHub 예약이 몇 시간씩 늦게 시작되는 경우가 있어, 13:00~15:15 밖이면 아무것도 하지 않는다.
+        hm = dt.datetime.now(KST).strftime("%H:%M")
+        if not ("13:00" <= hm <= "15:15"):
+            log(f"예약 실행이 {hm}에 늦게 시작돼 건너뜁니다.")
+            return
         h, m = map(int, args.start_at.split(":"))
         start = dt.datetime.now(KST).replace(hour=h, minute=m, second=0, microsecond=0)
         if (secs := (start - dt.datetime.now(KST)).total_seconds()) > 0:

@@ -458,6 +458,9 @@ def scan(today, intraday, prices, codes, base_day, kis, sectors, show=False):
     k.MARKET["chg"] = k.market_change(prices, day)
     log(f"시장 평균 등락률(보통주): {k.MARKET['chg']:+.2f}%" if k.MARKET["chg"] is not None else "시장 평균 계산 불가")
     rises, cands, diag, why = {}, [], [], Counter()
+    for dc in [x for x in os.getenv("FC_DIAG_CODES", "").split(",") if x]:
+        if dc not in codes or day not in prices.get(dc, {}):
+            print(f"### 진단종목 {dc}: 오늘 대상 목록에 없음 (보통주 목록/일봉 없음)")
     for c in codes:
         if day not in prices[c]:
             continue
@@ -467,9 +470,17 @@ def scan(today, intraday, prices, codes, base_day, kis, sectors, show=False):
         rises[c] = (bars[-1]["close"] / bars[-2]["close"] - 1) * 100
         f = features(bars, len(bars) - 1)
         if not f:
+            if c in os.getenv("FC_DIAG_CODES", "").split(","):
+                print(f"\n### 진단종목 {c}: 상장기간 부족(특징값 계산 불가), 일봉 {len(bars)}개")
             why["상장기간 부족"] += 1
             continue
         fails, kind = classify(f)
+        if c in os.getenv("FC_DIAG_CODES", "").split(","):
+            print(f"\n### 진단종목 {f['name']}({c}) 상승{f['rise']:+.1f}% 시총{f['cap']/1e8:,.0f}억 대금{f['value']/1e8:,.0f}억 대금배수{f['val_ratio']} "
+                  f"하락{f['drop']:.0f}% 바닥{f['base_days']}일 폭{f['base_range']:.0f}% 밀림{f['pullback']:.1f}% 저점대비+{f['ext_low']:.0f}% "
+                  f"120일신고가갭{f['nh_gap']:+.1f}% 거래량20일{f['vol20']}배 전일{f['volprev']}배")
+            for m in MODES:
+                print(f"   [{MODE_NAME.get(m, m)}] " + (", ".join(failures(f, mode_cfg(m)) + strict_fails(f)) or "모두 통과"))
         for x in fails:
             why[x.rstrip("0123456789.,%억일+-()").split("(")[0]] += 1
         if min(CFG["RISE_MIN"], CFG["TREND_RISE_MIN"]) <= f["rise"] <= max(CFG["RISE_MAX"], CFG["BOX_RISE_MAX"]):
